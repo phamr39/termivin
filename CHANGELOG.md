@@ -22,6 +22,7 @@ Terminals you are not looking at stop costing memory, the phone app arrives (sel
 ### Fixed
 
 - **Reloading the window no longer leaves terminal processes running unseen.** A renderer reload starts its terminals afresh; the processes of the previous page are now ended instead of lingering until the app quits.
+- **Packaging:** `electron-builder --win` works again — it no longer tries to compile node-pty (its N-API prebuilds already fit every Electron, and the source build of winpty fails on Windows) — and packaged apps no longer carry a second, unused copy of Electron (the Windows installer drops from 210 to 111 MB).
 - **Dashboard *Restart*** restarts in place, keeping the session (it used to stop the terminal and start it again with its scrollback replayed).
 - `npm test` now runs the Auto-listen suite, which also works on Windows now (it imported a file path instead of a file URL); the features suite expects the `--model opus` startup command.
 - **Numbered lists no longer look like permission prompts.** A plan in an agent's answer ("1. Run the migration / 2. …") above its idle input box was flagged as waiting for approval — and Approve would press Enter into the input box. A menu now needs a selection marker and has to sit at the end of the screen.

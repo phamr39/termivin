@@ -81,6 +81,7 @@
     "productName": "Termivin",
     "copyright": "Copyright © 2026 phamr39",
     "afterPack": "./build/after-pack.js",
+    "npmRebuild": false,
     "directories": {
       "output": "dist",
       "buildResources": "assets"
@@ -91,6 +92,7 @@
       "assets/**/*",
       "package.json",
       "node_modules/**/*",
+      "!node_modules/electron/**",
       "!**/*.md"
     ],
     "asar": true,
