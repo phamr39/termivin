@@ -16,6 +16,7 @@ const RENDERER_TIMEOUT_MS = 15000;
 const PROMPT_ENTER_DELAY_MS = 150;
 const PROGRESS_THROTTLE_MS = 700;
 const SCREEN_TURN_MIN_MS = 3500; // a command that never printed still counts as done after this
+const START_GRACE_MS = 8000; // a just-started agent may look idle before its prompt is up
 
 // Keys a phone may send without the "input" scope: quick replies only.
 const QUICK_KEYS = {
@@ -29,7 +30,7 @@ const RENDERER_OPS = new Set([
   'term.restore', 'term.stop', 'term.restart', 'term.create', 'term.rename', 'term.mode',
 ]);
 
-function createRemote({ userData, hub, bus, ptys, invokeRenderer, recentProjects, platform, version, notifyRenderer, encodeImage, captureScreen }) {
+function createRemote({ userData, hub, bus, ptys, invokeRenderer, recentProjects, platform, version, notifyRenderer, encodeImage, captureScreen, startGraceMs = START_GRACE_MS }) {
   const dir = path.join(userData, 'remote');
   const link = new HostLink(dir);
   const chat = new ChatStore(path.join(dir, 'chat'));
@@ -38,6 +39,7 @@ function createRemote({ userData, hub, bus, ptys, invokeRenderer, recentProjects
   const subs = new Set(); // termIds a phone is watching
   const pendingPrompts = new Map(); // termId -> [{ conv, id, text }]
   const sentPrompts = new Map(); // termId -> [{ text, ts }] — to skip our own echo in transcripts
+  const flushTimers = new Map(); // termId -> timer for a queued prompt waiting out START_GRACE_MS
   let snapshotTimer = null;
   let attentionTimer = null;
 
@@ -102,6 +104,8 @@ function createRemote({ userData, hub, bus, ptys, invokeRenderer, recentProjects
             type: t.type,
             cwd: t.cwd || '',
             status: termStatus(t),
+            // Not running, and starts by itself when opened — a chat message wakes it.
+            asleep: !t.external && !s && t.autoRestore !== false,
             summary: s ? s.summary : (t.savedTail && t.savedTail.length ? String(t.savedTail[t.savedTail.length - 1]).slice(0, 140) : ''),
             external: !!t.external,
             dockGroup: t.dockGroup || null,
@@ -330,6 +334,17 @@ function createRemote({ userData, hub, bus, ptys, invokeRenderer, recentProjects
     if (!queue || !queue.length) return;
     const s = hub.get(termId);
     if (!s || s.status !== 'idle' || s.approval) return;
+    // Just (re)started — e.g. woken up for this very message: the shell can
+    // look idle before the agent's own prompt is up. Give it a moment.
+    const young = startGraceMs - (Date.now() - s.startedAt);
+    if (young > 0) {
+      clearTimeout(flushTimers.get(termId));
+      flushTimers.set(termId, setTimeout(() => {
+        flushTimers.delete(termId);
+        flushPrompt(termId);
+      }, young + 50));
+      return;
+    }
     const next = queue.shift();
     if (!queue.length) pendingPrompts.delete(termId);
     if (typeInto(termId, next.text)) {
@@ -346,7 +361,7 @@ function createRemote({ userData, hub, bus, ptys, invokeRenderer, recentProjects
     sentPrompts.set(termId, list);
   }
 
-  function chatSend({ conv, text, mode }) {
+  async function chatSend({ conv, text, mode }) {
     text = String(text || '').slice(0, 8000);
     if (!text.trim()) throw new Error('empty message');
     const id = 'own:' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
@@ -368,9 +383,15 @@ function createRemote({ userData, hub, bus, ptys, invokeRenderer, recentProjects
       chat.add(conv, { id: 'bus:' + r.mid, role: 'owner', kind: 'text', from: 'owner', fromName: 'You', text, via: 'bus', state: 'delivered' });
       return { id: 'bus:' + r.mid, state: 'delivered' };
     }
-    const s = hub.get(termId);
-    if (!s || !s.running) throw new Error('The terminal is not running');
-    if (s.status === 'idle' && !s.approval) {
+    let s = hub.get(termId);
+    if (!s || !s.running) {
+      // Asleep (minimized and unused for a while, or not opened since the
+      // app started): wake it, and deliver the message once it is ready.
+      const r = await invokeRenderer('term.wake', { termId }).catch(() => null);
+      s = hub.get(termId);
+      if (!r || !s || !s.running) throw new Error('The terminal is not running');
+    }
+    if (s.status === 'idle' && !s.approval && Date.now() - s.startedAt >= startGraceMs) {
       typeInto(termId, text);
       rememberPrompt(termId, text);
       openScreenTurn(termId, text);
@@ -383,6 +404,7 @@ function createRemote({ userData, hub, bus, ptys, invokeRenderer, recentProjects
     queue.push({ conv, id, text });
     pendingPrompts.set(termId, queue);
     chat.add(conv, { id, role: 'owner', kind: 'text', from: 'owner', fromName: 'You', text, via: 'prompt', state: 'queued' });
+    flushPrompt(termId); // idle but just started: delivers after the grace period
     return { id, state: 'queued' };
   }
 
@@ -506,6 +528,7 @@ function createRemote({ userData, hub, bus, ptys, invokeRenderer, recentProjects
       clearInterval(pollTimer);
       clearTimeout(snapshotTimer);
       clearTimeout(attentionTimer);
+      for (const t of flushTimers.values()) clearTimeout(t);
       link.disconnect();
     },
     setState(state) {

@@ -7,7 +7,7 @@
 //
 // Run with: npm run test:auto-listen
 
-import { fileURLToPath } from 'url';
+import { fileURLToPath, pathToFileURL } from 'url';
 import path from 'path';
 
 // presets.js reads window.termivin.platform at module-load time, so stub the
@@ -22,7 +22,7 @@ globalThis.window = globalThis.window || {
 };
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
-const AL = await import(path.join(ROOT, 'src', 'renderer', 'auto-listen.js'));
+const AL = await import(pathToFileURL(path.join(ROOT, 'src', 'renderer', 'auto-listen.js')).href);
 
 let fails = 0;
 const check = (name, cond, detail) => {

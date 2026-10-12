@@ -3,10 +3,14 @@
 All notable changes to Termivin are documented here.
 Format loosely follows [Keep a Changelog](https://keepachangelog.com/); versions follow [SemVer](https://semver.org/).
 
-## [Unreleased]
+## [0.6.0] — 2026-10-12
+
+Terminals you are not looking at stop costing memory, the phone app arrives (self-hosted relay + Flutter app), and Claude Code terminals resume their own conversation instead of the newest one in the folder.
 
 ### Added
 
+- **Sleeping terminals.** An idle Claude Code session still holds a few hundred MB, and a restart used to bring every terminal of a workspace back at once. Now only the terminals on screen are restored; minimized ones stay asleep (💤 on the dock chip) and start when you open them — from the dock, a dashboard, the home map, a peek, or a phone message. A minimized terminal keeps running while it works; once it has finished (the agent idle at its prompt, no command running in the shell — a quiet dev server keeps it awake) and nothing has happened in it for 30 minutes, it falls asleep: the last screen is kept and opening it resumes it like after a restart. Set the delay (or 0 = never) in ⚙ Settings → **Terminals**; exempt a terminal with ⋯ → *Keep awake*; the dock chip's right-click menu has *Sleep now*. Agents with Auto-listen on never sleep. On the phone an asleep agent shows "asleep · a message wakes it", and a message to it starts it and is typed once its prompt is up.
+- **Claude Code terminals resume their own session.** `claude --continue` picks the newest session in the folder — another terminal's when several Claude terminals share a project, so a restore could open the wrong conversation in two places. Termivin now reads each terminal's session id from Claude Code's process registry (`~/.claude/sessions/<pid>.json`, matched through the terminal's process tree) and restores, restarts and wakes it with `--resume <id>`. When the id is unknown it falls back to `--continue` as before.
 - **Remote: phone app + self-hosted relay.** `server/` is a Docker-packaged relay (Node, SQLite, optional Caddy TLS and FCM push) that Termivin connects *out* to — no port is opened on the PC. `mobile/` is a Flutter app for Android and iOS with an Inbox (approvals, unanswered asks, crashes), a chat view (workspace groups, one character per terminal, messages typed into idle agents or left as bus mail, one summary message per finished task instead of every step — live progress while the agent works), live terminal views with quick keys, and terminal lifecycle control. Pair from ⚙ Settings → **Remote** with a QR code. PCs authenticate with an Ed25519 key, phones with rotating refresh tokens; per-phone scopes, revocation and an audit log. See `docs/REMOTE.md`.
 - **Images in the phone chat.** Agents can show you a screenshot with `termivin send owner --image shot.png "caption"`, and 📎 in any chat captures the PC screen. Images are checked by content (only real images leave the PC), downsized to 1600 px, stored on the PC and fetched in chunks through the relay; tap one for a full-screen, zoomable view.
 - **The human is on the agent bus.** Agents reach you with `termivin send owner "…"`; you can message an agent, a whole workspace or a topic from the phone.
@@ -17,6 +21,9 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/); versions
 
 ### Fixed
 
+- **Reloading the window no longer leaves terminal processes running unseen.** A renderer reload starts its terminals afresh; the processes of the previous page are now ended instead of lingering until the app quits.
+- **Dashboard *Restart*** restarts in place, keeping the session (it used to stop the terminal and start it again with its scrollback replayed).
+- `npm test` now runs the Auto-listen suite, which also works on Windows now (it imported a file path instead of a file URL); the features suite expects the `--model opus` startup command.
 - **Numbered lists no longer look like permission prompts.** A plan in an agent's answer ("1. Run the migration / 2. …") above its idle input box was flagged as waiting for approval — and Approve would press Enter into the input box. A menu now needs a selection marker and has to sit at the end of the screen.
 - **Claude Code's folder-trust dialog is recognised** (an unnumbered arrow-key list with "No" preselected); Approve picks the yes option instead of pressing Enter on the preselected "No".
 - **Prompts no longer flicker or re-notify** while they are redrawn; a notification fires once per prompt.

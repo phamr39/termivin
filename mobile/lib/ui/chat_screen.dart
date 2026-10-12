@@ -277,7 +277,7 @@ class _ChatScreenState extends State<ChatScreen> {
       'exited' => 'stopped',
       'attached' => 'attached window',
       null => '',
-      _ => 'not running',
+      _ => term?.asleep == true ? 'asleep · a message wakes it' : 'not running',
     };
     return Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 13.5, color: color));
   }

@@ -5,6 +5,7 @@
 
 import * as S from './state.js';
 import * as TM from './term-manager.js';
+import * as Sleep from './sleep.js';
 import { TYPES, typeInfo, randomTerminalName, withPermissionMode, supportsPermissionMode } from './presets.js';
 import { renderAll } from './ui.js';
 
@@ -24,6 +25,17 @@ const handlers = {
     return { running: TM.isRunning(termId) };
   },
 
+  // A message from the phone to a sleeping agent wakes it (main queues the
+  // message and types it once the agent is idle). Only terminals that would
+  // wake by themselves when opened on the PC.
+  async 'term.wake'({ termId }) {
+    need(termId);
+    if (TM.isRunning(termId)) return { running: true };
+    const woke = await Sleep.wake(termId);
+    if (woke) renderAll();
+    return { running: TM.isRunning(termId), woke };
+  },
+
   async 'term.stop'({ termId }) {
     need(termId);
     TM.stopTerminal(termId);
@@ -33,6 +45,7 @@ const handlers = {
 
   async 'term.restart'({ termId }) {
     need(termId);
+    await Sleep.refreshSession(termId);
     const res = await TM.restartTerminal(termId);
     renderAll();
     if (res && res.ok === false) throw new Error(res.error || 'restart failed');

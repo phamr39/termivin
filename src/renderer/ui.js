@@ -9,6 +9,7 @@ import {
 } from './presets.js';
 import { initDashData, onBusEvent } from './dash-data.js';
 import * as AutoListen from './auto-listen.js';
+import * as Sleep from './sleep.js';
 import {
   initWorkspaceDashboard, renderWorkspaceDashboard, refreshWorkspaceDashboard, pulseWorkspaceMap,
 } from './dashboard.js';
@@ -182,7 +183,23 @@ export async function closeOrRemoveTerminal(termId) {
   TM.disposeTerminal(termId);
   S.removeTerminal(termId);
   AutoListen.forgetTerminal(termId);
+  Sleep.forget(termId);
   renderAll();
+}
+
+// Opening a sleeping terminal starts it again (see sleep.js). Called after the
+// pane is on screen, so the terminal is sized to it before the process starts.
+function wakeTerminal(termId) {
+  Sleep.wake(termId).catch(() => {});
+}
+
+// Keep awake: never put to sleep when minimized, and always restored on start.
+function toggleKeepAwake(termId) {
+  const found = S.findTerminal(termId);
+  if (!found) return;
+  found.meta.keepAwake = !found.meta.keepAwake;
+  S.scheduleSave();
+  renderDock();
 }
 
 // Clone a terminal: open the new-terminal dialog prefilled with the source's
@@ -430,6 +447,8 @@ function openPaneMenu(termId, anchor) {
         : '🎧  Auto-listen for mail…';
       add(label, () => toggleAutoListen(termId, !on));
     }
+    add(meta.keepAwake ? '☀   Keep awake: ON — click to allow sleep' : '☀   Keep awake when minimized',
+      () => toggleKeepAwake(termId));
   }
   menu.appendChild(el('div', 'pane-menu-sep'));
   const cwd = meta.cwd || window.termivin.homedir;
@@ -465,9 +484,11 @@ async function restartTerminal(termId) {
   const st = TM.getStatus(termId);
   if (st === 'working') warnings.push('It is working right now — the current step will be interrupted.');
   if (st === 'approval') warnings.push('It is waiting for an approval — the prompt will be dismissed.');
+  // A known Claude session is resumed by its id (see spawnTerminal). Otherwise
   // `--continue` / `--last` resume the newest session in the folder, which
   // may belong to another running terminal in the same folder.
-  if (/--continue\b|\s-c\b|resume --last/.test(command)) {
+  await Sleep.refreshSession(termId);
+  if (!meta.claudeSessionId && /--continue\b|\s-c\b|resume --last/.test(command)) {
     const sibling = S.getState().workspaces.flatMap((w) => w.terminals).find((t) =>
       t.id !== termId && t.type === meta.type && TM.isRunning(t.id) &&
       (t.cwd || '').toLowerCase() === (meta.cwd || '').toLowerCase());
@@ -658,7 +679,9 @@ export function renderHeader() {
     btn.classList.toggle('active', !home && ws && btn.dataset.view === ws.view);
   }
 
-  const anySaved = !home && ws && ws.terminals.some((t) => !t.external && !TM.isRunning(t.id));
+  // Minimized terminals that are not running are asleep — they start when
+  // opened, so they don't count here.
+  const anySaved = !home && ws && ws.terminals.some((t) => !t.external && !t.minimized && !TM.isRunning(t.id));
   $('#ws-restore-btn').classList.toggle('hidden', !ws || !anySaved);
   const anyOpen = !home && ws && ws.terminals.filter((t) => !t.minimized).length > 1;
   $('#arrange-btn').classList.toggle('hidden', !anyOpen);
@@ -735,6 +758,7 @@ export function renderTabs() {
     const info = typeInfo(t.external ? 'external' : t.type);
     const tab = el('div', 'tab' + (t.id === ws.activeTerminalId ? ' active' : '') + (t.minimized ? ' minimized' : ''));
     tab.dataset.termId = t.id;
+    if (Sleep.isAsleep(t)) tab.title = `${t.name} — asleep 💤, starts when you open it`;
     tab.draggable = true;
 
     const dot = el('span', 'dot st-' + TM.getStatus(t.id));
@@ -816,17 +840,19 @@ export function renderTabs() {
 }
 
 // Auto-restore: terminals still in the "saved" state (from a previous
-// session) spawn automatically when their workspace is opened. Terminals the
-// user stopped mid-session are "exited", not "saved", so they stay stopped.
+// session) spawn automatically when their workspace is opened — the ones on
+// screen; minimized terminals stay asleep until they are opened (sleep.js).
+// Terminals the user stopped mid-session are "exited", not "saved", so they
+// stay stopped.
 export async function autoRestoreWorkspace(wsId) {
   const ws = S.getWorkspace(wsId);
   if (!ws) return;
   const pending = ws.terminals.filter(
-    (t) => t.autoRestore && !t.external && TM.getStatus(t.id) === 'saved'
+    (t) => t.autoRestore && !t.external && TM.getStatus(t.id) === 'saved' && Sleep.restoresWithWorkspace(t)
   );
   if (!pending.length) return;
   for (const t of pending) {
-    if (TM.getStatus(t.id) === 'saved') {
+    if (TM.getStatus(t.id) === 'saved' && Sleep.restoresWithWorkspace(t)) {
       await TM.spawnTerminal(t, { useRestore: true });
     }
   }
@@ -953,18 +979,22 @@ export function toggleFullscreen(termId) {
   S.scheduleSave();
   renderAll();
   TM.focusTerminal(termId);
+  wakeTerminal(termId);
 }
 
 // --------------------------------------------------------------- dock
 // Minimize rarely-watched terminals (dev servers, watchers…) into a compact
-// chip stack on the right edge of the canvas. They keep running — the chip
-// shows live status and pulses on approval prompts. Click a chip to restore.
+// chip stack on the right edge of the canvas. They keep running while they
+// work — the chip shows live status and pulses on approval prompts — and fall
+// asleep once they have finished and sat unused (sleep.js; 💤 on the chip).
+// Click a chip to restore (and wake) it.
 
 function minimizeTerminal(termId) {
   const found = S.findTerminal(termId);
   if (!found) return;
   found.meta.minimized = true;
   if (found.ws.fullscreenTerminalId === termId) found.ws.fullscreenTerminalId = null;
+  Sleep.noteMinimized(termId);
   S.scheduleSave();
   renderContent();
   renderTabs();
@@ -980,6 +1010,7 @@ function restoreMinimized(termId) {
   renderContent();
   renderTabs();
   TM.focusTerminal(termId);
+  wakeTerminal(termId);
 }
 
 let dragDockId = null; // dock chip currently being dragged
@@ -1009,13 +1040,14 @@ function buildDockChip(t) {
   const st = TM.getStatus(t.id);
   const chip = el('div', 'dock-chip' + (st === 'approval' ? ' needs-approval' : ''));
   chip.dataset.termId = t.id;
-  chip.title = `${t.name} — click to restore · drag onto a group or another chip to group · right-click for options`;
   const head = el('div', 'dock-head');
   const dot = el('span', 'dot st-' + st);
   const icon = el('span', 'dock-icon', info.icon);
   icon.style.color = info.color;
   const name = el('span', 'dock-name', t.name);
-  head.append(dot, icon, name);
+  const zz = el('span', 'dock-sleep', '💤');
+  head.append(dot, icon, name, zz);
+  setDockSleep(chip, t);
   const preview = el('div', 'dock-preview');
   setDockPreview(preview, t);
   chip.append(head, preview);
@@ -1225,9 +1257,34 @@ function openDockChipMenu(termId, x, y) {
     });
   }
   menu.appendChild(el('div', 'pane-menu-sep'));
+  if (!meta.external) {
+    if (TM.isRunning(termId) && !Sleep.keepsAwake(meta) && meta.autoRestore !== false) {
+      add('💤  Sleep now', () => sleepNow(termId));
+    }
+    add(meta.keepAwake ? '☀   Keep awake: ON — click to allow sleep' : '☀   Keep awake (never sleep)',
+      () => toggleKeepAwake(termId));
+  }
   add('⊞   Restore', () => restoreMinimized(termId));
 
   placeFloatingMenu(menu, x, y);
+}
+
+// Free the memory of a minimized terminal right away. Asks first when that
+// would interrupt something (the agent is working or waiting at a prompt).
+async function sleepNow(termId) {
+  const found = S.findTerminal(termId);
+  if (!found) return;
+  const st = TM.getStatus(termId);
+  if (st === 'working' || st === 'approval') {
+    const ok = await uiConfirm(
+      `"${found.meta.name}" is ${st === 'working' ? 'still working' : 'waiting for an approval'}. ` +
+      'Put it to sleep anyway? The process ends now and resumes when you open the terminal.',
+      { title: 'Sleep now', okLabel: 'Sleep', danger: true });
+    if (!ok) return;
+  }
+  TM.sleepTerminal(termId);
+  renderDock();
+  renderHeader();
 }
 
 // Right-click menu on a group header: rename or dissolve the group.
@@ -1260,10 +1317,12 @@ function openDockGroupMenu(gname, x, y) {
     renderDock();
   });
   add('⊞   Restore all', () => {
-    for (const t of members()) t.minimized = false;
+    const list = members();
+    for (const t of list) t.minimized = false;
     S.scheduleSave();
     renderContent();
     renderTabs();
+    for (const t of list) wakeTerminal(t.id);
   });
   add('⏏   Ungroup', () => {
     for (const t of members()) t.dockGroup = null;
@@ -1285,6 +1344,17 @@ function placeFloatingMenu(menu, x, y) {
     closePaneMenu();
   };
   window.addEventListener('mousedown', paneMenuOutside, true);
+}
+
+// 💤 + tooltip for a chip whose terminal is asleep (or never sleeps).
+function setDockSleep(chip, t) {
+  const asleep = Sleep.isAsleep(t);
+  chip.classList.toggle('asleep', asleep);
+  const state = asleep
+    ? 'asleep — starts again when you open it'
+    : t.keepAwake ? 'kept awake' : null;
+  const title = `${t.name}${state ? ` (${state})` : ''} — click to restore · drag onto a group or another chip to group · right-click for options`;
+  if (chip.title !== title) chip.title = title;
 }
 
 function setDockPreview(previewEl, t) {
@@ -1310,6 +1380,7 @@ function updateDock() {
     const found = S.findTerminal(termId);
     const previewEl = chip.querySelector('.dock-preview');
     if (found && previewEl) setDockPreview(previewEl, found.meta);
+    if (found) setDockSleep(chip, found.meta);
   });
   // group headers: most urgent member status
   const ws = S.activeWorkspace();
@@ -2063,6 +2134,14 @@ export function updateLive() {
   updatePeek();
 }
 
+// sleep.js put these terminals to sleep (their panes are gone until opened).
+export function onTerminalsSlept() {
+  renderTabs();
+  renderDock();
+  renderHeader();
+  renderSidebarBadges();
+}
+
 export function onTerminalStatusChanged(termId) {
   const found = S.findTerminal(termId);
   if (!found) return;
@@ -2413,8 +2492,17 @@ function setupSettings() {
   }
   $('#settings-btn').addEventListener('click', () => {
     renderThemeList();
+    const min = S.getState().sleepAfterMin;
+    $('#set-sleep-min').value = Number.isFinite(min) ? min : Sleep.DEFAULT_SLEEP_MIN;
     overlay.classList.remove('hidden');
     syncExternalRects();
+  });
+  $('#set-sleep-min').addEventListener('change', (e) => {
+    const v = Math.round(Number(e.target.value));
+    const min = Number.isFinite(v) ? Math.max(0, Math.min(1440, v)) : Sleep.DEFAULT_SLEEP_MIN;
+    e.target.value = min;
+    S.getState().sleepAfterMin = min;
+    S.scheduleSave();
   });
   const close = () => {
     overlay.classList.add('hidden');
@@ -2454,6 +2542,8 @@ export function openInCanvas(termId) {
   S.scheduleSave();
   renderAll();
   TM.focusTerminal(termId);
+  wakeTerminal(termId);
+  autoRestoreWorkspace(found.ws.id); // first visit of that workspace, as switchWorkspace does
 }
 
 export function setupChrome() {
@@ -2484,14 +2574,9 @@ export function setupChrome() {
     restartTerm: async (termId) => {
       const found = S.findTerminal(termId);
       if (!found || found.meta.external) return;
-      if (TM.isRunning(termId)) {
-        const ok = await uiConfirm(
-          `"${found.meta.name}" is still running. Stop it first, then restart?`,
-          { title: 'Restart terminal', okLabel: 'Restart', danger: true });
-        if (!ok) return;
-        TM.stopTerminal(termId);
-      }
-      await TM.spawnTerminal(found.meta, { useRestore: true });
+      // Running: in place, keeping its own session (asks when work would be lost).
+      if (TM.isRunning(termId)) await restartTerminal(termId);
+      else await TM.spawnTerminal(found.meta, { useRestore: true });
       renderAll();
     },
     removeTerm: closeOrRemoveTerminal,
@@ -2565,7 +2650,7 @@ export function setupChrome() {
     const ws = S.activeWorkspace();
     if (!ws) return;
     for (const t of ws.terminals) {
-      if (!t.external && !TM.isRunning(t.id)) {
+      if (!t.external && !t.minimized && !TM.isRunning(t.id)) {
         await TM.spawnTerminal(t, { useRestore: true });
       }
     }

@@ -89,6 +89,7 @@ export function ensureRuntime(meta) {
     attached: false,
     exitCode: null,
     lastDataAt: 0,
+    lastInputAt: 0,
     approval: null,
     checkTimer: null,
     protectScrollbackUntil: 0,
@@ -117,6 +118,7 @@ export function ensureRuntime(meta) {
     rt.fit = fit;
 
     xterm.onData((data) => {
+      rt.lastInputAt = Date.now();
       if (rt.running) window.termivin.ptyWrite(meta.id, data);
     });
     xterm.onResize(({ cols, rows }) => {
@@ -303,12 +305,23 @@ export async function spawnTerminal(meta, { useRestore = false, replay = useRest
   rt.approval = null;
   rt.lastDataAt = Date.now();
 
-  // `claude --continue` exits with "No conversation found" in a folder that
-  // has no session yet (a terminal restored or restarted before anyone typed
-  // in it) — start a fresh session there instead.
-  if (/\bclaude\b.*(--continue|\s-c\b)/.test(command || '') && window.termivin.claudeHasSession &&
-      !(await window.termivin.claudeHasSession(meta.cwd))) {
-    command = (command || '').replace(/\s+(--continue|-c)\b/, '');
+  const continues = /\bclaude\b.*(--continue|\s-c\b)/.test(command || '');
+  if (continues && window.termivin.claudeHasSession) {
+    const sid = meta.claudeSessionId;
+    if (sid && (await window.termivin.claudeHasSession(meta.cwd, sid))) {
+      // This terminal's own conversation (remembered by sleep.js) — not
+      // `--continue`'s newest one in the folder, which belongs to another
+      // terminal when several share it.
+      command = command.replace(/\s+(--continue|-c)\b/, ' --resume ' + sid);
+    } else if (sid || !(await window.termivin.claudeHasSession(meta.cwd))) {
+      // Its session never got a message, or the folder has no session at all
+      // (`--continue` would exit with "No conversation found") — start fresh.
+      command = command.replace(/\s+(--continue|-c)\b/, '');
+    }
+  } else if (meta.claudeSessionId && /\bclaude\b/.test(command || '') && !/--resume\b/.test(command)) {
+    // A fresh Claude session: forget the old one until the new one is known.
+    meta.claudeSessionId = null;
+    scheduleSave();
   }
   if (runtimes.get(meta.id) !== rt) return { ok: false, error: 'terminal closed' };
 
@@ -380,6 +393,20 @@ export async function restartTerminal(termId) {
   await new Promise((r) => setTimeout(r, 400));
   if (!findTerminal(termId) || runtimes.get(termId) !== rt) return { ok: false, error: 'terminal closed' };
   return spawnTerminal(meta, { useRestore: true, replay: false, commandOverride: restartCommand(meta) });
+}
+
+// Put a terminal to sleep (see sleep.js): keep the tail of its screen, end the
+// process and drop the pane's xterm. That leaves it exactly as after a restart
+// of the app — "saved", resumed with its restore command when it is opened.
+export function sleepTerminal(termId) {
+  const rt = runtimes.get(termId);
+  if (!rt || rt.external || !rt.running) return false;
+  saveTail(termId);
+  window.termivin.ptyKill(termId);
+  rt.running = false;
+  disposeTerminal(termId);
+  emit(termId);
+  return true;
 }
 
 export function stopTerminal(termId) {
@@ -454,6 +481,12 @@ export function idleForMs(termId) {
   const rt = runtimes.get(termId);
   if (!rt || !rt.lastDataAt) return Infinity;
   return Date.now() - rt.lastDataAt;
+}
+
+// Last output or keystroke — what "nothing has happened in it" means for sleep.js.
+export function lastActivityAt(termId) {
+  const rt = runtimes.get(termId);
+  return rt ? Math.max(rt.lastDataAt || 0, rt.lastInputAt || 0) : 0;
 }
 
 export function isRunning(termId) {

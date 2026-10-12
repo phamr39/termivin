@@ -397,18 +397,18 @@ await page.selectOption('#nt-type', 'claude');
 await page.selectOption('#nt-mode', 'auto');
 const autoCmd = await page.inputValue('#nt-command');
 const autoRestore = await page.inputValue('#nt-restore');
-check('auto mode reaches the startup command', autoCmd === 'claude --permission-mode auto', autoCmd);
+check('auto mode reaches the startup command', autoCmd === 'claude --model opus --permission-mode auto', autoCmd);
 check('auto mode reaches the restore command',
-  autoRestore === 'claude --continue --permission-mode auto', autoRestore);
+  autoRestore === 'claude --model opus --continue --permission-mode auto', autoRestore);
 
 // Switching mode must replace the flag, never stack a second one.
 await page.selectOption('#nt-mode', 'plan');
 check('changing mode replaces the flag',
-  (await page.inputValue('#nt-command')) === 'claude --permission-mode plan',
+  (await page.inputValue('#nt-command')) === 'claude --model opus --permission-mode plan',
   await page.inputValue('#nt-command'));
 await page.selectOption('#nt-mode', '');
 check('back to default drops the flag',
-  (await page.inputValue('#nt-command')) === 'claude', await page.inputValue('#nt-command'));
+  (await page.inputValue('#nt-command')) === 'claude --model opus', await page.inputValue('#nt-command'));
 
 // A terminal created in auto mode reopens the modal (via clone) already showing it.
 await page.selectOption('#nt-mode', 'auto');

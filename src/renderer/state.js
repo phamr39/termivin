@@ -28,6 +28,8 @@ export async function loadState() {
   }
   if (state.appView !== 'home' && state.appView !== 'ws') state.appView = 'ws';
   if (typeof state.theme !== 'string') state.theme = 'termivin';
+  // minutes before a finished, minimized terminal falls asleep (0 = never) — see sleep.js
+  if (!Number.isFinite(state.sleepAfterMin) || state.sleepAfterMin < 0) state.sleepAfterMin = 30;
   for (const ws of state.workspaces) {
     if (!ws.view || ws.view === 'terminals') ws.view = 'canvas';
     if (!('fullscreenTerminalId' in ws)) ws.fullscreenTerminalId = null;

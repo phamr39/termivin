@@ -7,6 +7,7 @@
 
 import * as S from './state.js';
 import * as TM from './term-manager.js';
+import * as Sleep from './sleep.js';
 import { typeInfo, isAgentType } from './presets.js';
 import { BusMap } from './busmap.js';
 import {
@@ -388,6 +389,11 @@ function drawTermRows(ws, proc, tok, stats) {
       listenMark.title = 'Auto-listen for mail is on';
       row.append(listenMark);
     }
+    if (Sleep.isAsleep(t)) {
+      const zz = el('span', 'side-row-listen', '💤');
+      zz.title = 'Asleep — starts again when you open it';
+      row.append(zz);
+    }
     row.append(metrics);
 
     if (st === 'approval') {
@@ -519,7 +525,8 @@ function drawBulkActions(ws, stats) {
   const agentInfoMap = new Map((stats.agents || []).map((a) => [a.id, a]));
   const isAgent = (t) => !t.external && isAgentType(t.type);
 
-  const savedAgents = ws.terminals.filter((t) => isAgent(t) && !TM.isRunning(t.id));
+  // Minimized ones are asleep on purpose (sleep.js) — they start when opened.
+  const savedAgents = ws.terminals.filter((t) => isAgent(t) && !t.minimized && !TM.isRunning(t.id));
   const mailAgents = ws.terminals.filter((t) => {
     const a = agentInfoMap.get(t.id);
     return isAgent(t) && TM.isRunning(t.id) && a && a.pending > 0;

@@ -802,6 +802,10 @@ body {
 }
 .dock-chip:hover { border-color: var(--accent); background: var(--bg-panel); }
 .dock-chip.needs-approval { border-color: var(--orange); animation: pulse 0.9s infinite; }
+/* asleep (sleep.js): not running, starts when opened */
+.dock-sleep { display: none; margin-left: auto; font-size: 11px; flex-shrink: 0; }
+.dock-chip.asleep .dock-sleep { display: inline; }
+.dock-chip.asleep .dock-preview { opacity: 0.55; }
 .dock-head { display: flex; align-items: center; gap: 7px; min-width: 0; }
 .dock-icon { font-size: 11px; flex-shrink: 0; }
 .dock-name {
@@ -1636,7 +1640,7 @@ body.dragging-pane .pane-bar { cursor: grabbing; }
 .form-row label { font-size: 12px; color: var(--text-dim); }
 .form-row .hint { color: var(--text-faint); font-weight: 400; }
 
-.form-row input[type="text"], .form-row select {
+.form-row input[type="text"], .form-row input[type="number"], .form-row select {
   background: var(--bg);
   border: 1px solid var(--border);
   border-radius: 6px;
@@ -1646,7 +1650,8 @@ body.dragging-pane .pane-bar { cursor: grabbing; }
   font-family: var(--font-ui);
   outline: none;
 }
-.form-row input[type="text"]:focus, .form-row select:focus { border-color: var(--accent); }
+.form-row input[type="text"]:focus, .form-row input[type="number"]:focus, .form-row select:focus { border-color: var(--accent); }
+#set-sleep-min { width: 110px; }
 
 .input-with-btn { display: flex; gap: 6px; }
 .input-with-btn input { flex: 1; }

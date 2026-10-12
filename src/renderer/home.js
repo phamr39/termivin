@@ -5,6 +5,7 @@
 
 import * as S from './state.js';
 import * as TM from './term-manager.js';
+import * as Sleep from './sleep.js';
 import { typeInfo } from './presets.js';
 import { BusMap } from './busmap.js';
 import {
@@ -298,6 +299,7 @@ export function openPeek(termId) {
     TM.fitTerminal(termId);
     TM.refreshTerminal(termId);
     TM.focusTerminal(termId);
+    Sleep.wake(termId).catch(() => {}); // looking at a sleeping terminal starts it
   });
 }
 

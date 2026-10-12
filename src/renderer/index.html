@@ -40,7 +40,7 @@
           <button data-view="dashboard" class="seg-btn">Dashboard</button>
         </div>
         <div class="header-spacer"></div>
-        <button id="ws-restore-btn" class="btn btn-ghost btn-sm hidden">↻ Restore all</button>
+        <button id="ws-restore-btn" class="btn btn-ghost btn-sm hidden" title="Start every terminal on the canvas that is not running (minimized ones start when you open them)">↻ Restore all</button>
         <button id="arrange-btn" class="btn btn-ghost btn-sm hidden" title="Tile the open terminals into a neat grid">▦ Arrange</button>
         <button id="attach-window-btn" class="btn btn-ghost btn-sm hidden">⧉ Attach window</button>
         <button id="new-terminal-btn" class="btn btn-primary btn-sm">+ New terminal</button>
@@ -112,11 +112,21 @@
       <div class="modal-title">Settings</div>
       <div class="settings-tabs">
         <button class="settings-tab active" data-pane="theme">Theme</button>
+        <button class="settings-tab" data-pane="terminals">Terminals</button>
         <button class="settings-tab" data-pane="remote">Remote <span id="remote-tab-dot" class="remote-dot"></span></button>
       </div>
       <div class="settings-pane" data-pane="theme">
         <div class="settings-note">Applies to the whole app — panels, maps, and the terminals themselves.</div>
         <div id="theme-list" class="theme-list"></div>
+      </div>
+      <div class="settings-pane hidden" data-pane="terminals">
+        <div class="settings-section-title">Sleep</div>
+        <div class="settings-note">An idle AI agent still holds a few hundred MB of memory. When Termivin starts, only the terminals on screen come back; minimized ones stay asleep (💤) until you open them. A minimized terminal keeps running while it works; once it has finished and nothing has happened in it for this long, it falls asleep too — its last screen is kept and opening it resumes it (Claude Code: the same conversation).</div>
+        <div class="form-row">
+          <label for="set-sleep-min">Sleep minimized terminals after <span class="hint">— minutes without activity; 0 = never</span></label>
+          <input id="set-sleep-min" type="number" min="0" max="1440" step="5" />
+        </div>
+        <div class="settings-note">Exempt a terminal with ⋯ → <b>Keep awake</b> (or right-click its chip in the dock). Agents with Auto-listen on never sleep.</div>
       </div>
       <div class="settings-pane hidden" data-pane="remote">
         <div class="settings-note">Manage these terminals from your phone through a relay you host yourself (Docker). Nothing is exposed on this PC — it only connects out. See docs/REMOTE.md.</div>

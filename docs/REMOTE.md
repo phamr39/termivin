@@ -211,7 +211,10 @@ modes, defaulting per terminal type:
   agent's prompt and submitted — only when the terminal is `idle` with no
   approval pending (the same gate the agent-bus connect button uses); if it is
   busy the message is queued on the host and delivered at the next idle, shown
-  as "chờ gửi" in the bubble.
+  as "chờ gửi" in the bubble. A terminal that is **asleep** (minimized and
+  unused, or not opened since Termivin started — `asleep: true` in the
+  snapshot) is woken by the message; it is typed once the agent's prompt is
+  up (at least 8 s after the start).
 - *Bus* : delivered to the agent's bus inbox (`recv`), no typing — for agents
   already registered on the bus that should pick it up at a task boundary.
 

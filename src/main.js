@@ -39,6 +39,8 @@ try {
 
 const bus = require('./agent-bus');
 const procStats = require('./proc-stats');
+const { TermProbe, sessionTranscriptExists } = require('./term-probe');
+const termProbe = new TermProbe({ getTable: () => procStats.processTable() });
 const tokenUsage = require('./token-usage');
 const { Hub } = require('./hub');
 const { createRemote, rendererBridge } = require('./remote');
@@ -239,6 +241,9 @@ function createWindow() {
   win.webContents.on('will-navigate', (event, url) => {
     if (url.split('#')[0] !== indexUrl) event.preventDefault();
   });
+  // A reloaded page starts its terminals afresh — and leaves minimized ones
+  // asleep — so processes from the previous page would only linger unseen.
+  win.webContents.on('did-start-loading', killAllPtys);
   win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
   win.on('closed', () => {
     win = null;
@@ -351,6 +356,7 @@ ipcMain.handle('pty:create', (event, opts) => {
   proc.onExit(({ exitCode }) => {
     if (ptys.get(id) !== proc) return;
     ptys.delete(id);
+    termProbe.forget(id);
     hub.exit(id, exitCode);
     if (win && !win.isDestroyed()) win.webContents.send('pty:exit', id, exitCode);
   });
@@ -367,6 +373,15 @@ ipcMain.handle('pty:create', (event, opts) => {
 
   return { ok: true, pid: proc.pid };
 });
+
+function killAllPtys() {
+  for (const [id, p] of ptys) {
+    try { p.kill(); } catch {}
+    hub.stop(id);
+    termProbe.forget(id);
+  }
+  ptys.clear();
+}
 
 ipcMain.on('pty:write', (event, id, data) => {
   const p = ptys.get(id);
@@ -388,6 +403,7 @@ ipcMain.on('pty:kill', (event, id) => {
   if (p) {
     try { p.kill(); } catch {}
     ptys.delete(id);
+    termProbe.forget(id);
     hub.stop(id);
   }
 });
@@ -696,13 +712,31 @@ ipcMain.handle('external:cwds', async (event, pid) => {
 // — used as suggestions when converting an external terminal to a Claude one.
 ipcMain.handle('claude:recent-projects', () => recentClaudeProjects());
 
-// Does Claude Code have a saved session for this folder? (--continue needs one)
-ipcMain.handle('claude:has-session', (event, cwd) => {
+// Does Claude Code have a saved session for this folder? (--continue needs
+// one) With a session id: is that session's transcript there? (--resume <id>)
+ipcMain.handle('claude:has-session', (event, cwd, sessionId) => {
   try {
     const dir = path.join(os.homedir(), '.claude', 'projects', projectSlug(cwd || app.getPath('home')));
+    if (sessionId) return sessionTranscriptExists(dir, sessionId);
     return fs.readdirSync(dir).some((f) => f.endsWith('.jsonl'));
   } catch {
     return false;
+  }
+});
+
+// Sleeping terminals (renderer/sleep.js): is a command still running in a
+// terminal's shell, and which Claude Code session does it run?
+// list: [{ termId, shell: bool, claude: bool }]
+ipcMain.handle('pty:probe', async (event, list) => {
+  const entries = [];
+  for (const t of Array.isArray(list) ? list : []) {
+    const proc = t && ptys.get(t.termId);
+    if (proc && proc.pid) entries.push({ termId: t.termId, pid: proc.pid, shell: !!t.shell, claude: !!t.claude });
+  }
+  try {
+    return await termProbe.probe(entries);
+  } catch (err) {
+    return { error: String(err.message || err) };
   }
 });
 

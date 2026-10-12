@@ -32,6 +32,7 @@ const CJS = [
   'src/remote/transcripts.js',
   'src/remote/turns.js',
   'src/remote/media.js',
+  'src/term-probe.js',
 ];
 const ESM = [
   'src/renderer/app.js',
@@ -47,6 +48,7 @@ const ESM = [
   'src/renderer/remote-commands.js',
   'src/shared/approval.js',
   'src/renderer/auto-listen.js',
+  'src/renderer/sleep.js',
 ];
 
 for (const f of CJS) {

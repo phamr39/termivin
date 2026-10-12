@@ -60,7 +60,16 @@ const ptys = new Map([['t1', new FakePty()], ['t2', new FakePty()]]);
 const rendererCalls = [];
 remote = createRemote({
   userData, hub, bus, ptys,
-  invokeRenderer: async (op, args) => { rendererCalls.push({ op, args }); return { ok: 1 }; },
+  invokeRenderer: async (op, args) => {
+    rendererCalls.push({ op, args });
+    if (op === 'term.wake') { // the renderer starts the sleeping terminal
+      ptys.set(args.termId, new FakePty());
+      hub.start(args.termId, { cols: 70, rows: 16, pid: 3 });
+      return { running: true, woke: true };
+    }
+    return { ok: 1 };
+  },
+  startGraceMs: 1500,
   recentProjects: () => ['/work/api'],
   platform: process.platform, version: 'test',
   notifyRenderer: () => {},
@@ -227,6 +236,22 @@ const chunk = await cmd('media.get', { id: imgMsg.data.msg.media.id, offset: 0 }
 check('phone downloads the image over the relay', chunk.ok && Buffer.from(chunk.data.data, 'base64').equals(PNG_1PX) && chunk.data.done, chunk);
 const cap = await cmd('screen.capture', { conv: 'dm:t1' });
 check('owner can capture the PC screen into a chat', cap.ok && cap.data.media.mime === 'image/png', cap);
+
+// a sleeping agent: not running; a message wakes it and is typed once it is up
+state.workspaces[0].terminals.push({ id: 't3', name: 'TermiNap', type: 'claude', cwd: tmp, command: 'claude', restoreCommand: 'claude --continue', minimized: true });
+remote.setState(state);
+const nap = await until(() => { const s = inbox.filter((m) => m.t === 'snapshot').pop(); return s && s.data.workspaces[0].terminals.find((x) => x.id === 't3'); });
+check('a sleeping terminal is marked asleep in the snapshot', nap && nap.asleep === true && nap.status === 'saved', nap);
+const napSent = await cmd('chat.send', { conv: 'dm:t3', text: 'good morning', mode: 'prompt' });
+check('a message to a sleeping agent wakes it and waits', napSent.ok && napSent.data.state === 'queued' && rendererCalls.some((c) => c.op === 'term.wake' && c.args.termId === 't3'), napSent);
+hub.data('t3', 'Claude Code starting…\r\n');
+await sleep(1000);
+check('…nothing is typed while it starts up', ptys.get('t3').text === '', ptys.get('t3').text);
+await until(() => ptys.get('t3').text.includes('good morning'), 6000);
+await sleep(250);
+check('…and the message is typed once it is ready', ptys.get('t3').text === 'good morning\r', ptys.get('t3').text);
+const awake = await until(() => { const s = inbox.filter((m) => m.t === 'snapshot').pop(); const t = s && s.data.workspaces[0].terminals.find((x) => x.id === 't3'); return t && !t.asleep && t; });
+check('…and is no longer asleep', awake && awake.asleep === false, awake);
 
 // model changes go to the renderer
 const r = await cmd('term.restart', { termId: 't1' });

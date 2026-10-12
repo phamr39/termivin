@@ -4,6 +4,7 @@ import * as S from './state.js';
 import * as TM from './term-manager.js';
 import * as UI from './ui.js';
 import { initRemoteCommands } from './remote-commands.js';
+import * as Sleep from './sleep.js';
 
 import { applyThemeToDom } from './themes.js';
 
@@ -12,7 +13,7 @@ async function main() {
   applyThemeToDom(S.getState().theme); // before any terminal/DOM renders
 
   // Debug/testing hook (harmless in production)
-  window.__termivin = { S, TM };
+  window.__termivin = { S, TM, Sleep };
 
   TM.initPtyEvents();
   initRemoteCommands();
@@ -28,8 +29,10 @@ async function main() {
   await readoptEmbeddedWindows();
   await migrateLostExternals();
   // No click needed: the open workspace restores itself; others restore on
-  // first visit (see autoRestoreWorkspace in ui.js).
+  // first visit (see autoRestoreWorkspace in ui.js). Minimized terminals stay
+  // asleep until opened, and finished ones fall asleep again (sleep.js).
   await UI.autoRestoreWorkspace(S.getState().activeWorkspaceId);
+  Sleep.startSleepWatch(() => UI.onTerminalsSlept());
 
   // Live status refresh (tab dots, badges, dashboard previews)
   setInterval(() => UI.updateLive(), 1500);
@@ -85,8 +88,8 @@ async function migrateLostExternals() {
       TM.disposeTerminal(t.id); // drop the external-flavored pane, keep the meta
       t.type = looksClaude ? 'claude' : 'shell';
       t.shell = null;
-      t.command = looksClaude ? 'claude --continue' : '';
-      t.restoreCommand = looksClaude ? 'claude --continue' : '';
+      t.command = looksClaude ? 'claude --model opus --continue' : '';
+      t.restoreCommand = looksClaude ? 'claude --model opus --continue' : '';
       t.external = null;
       t.autoRestore = true;
       toSpawn.push(t);

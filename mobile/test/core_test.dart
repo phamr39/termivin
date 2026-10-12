@@ -57,6 +57,13 @@ void main() {
       final m = ChatMessage.fromJson({'id': 'm', 'text': 'hi', 'role': 'owner'});
       expect(m.mine, isTrue);
     });
+
+    test('an asleep terminal is not running and says so', () {
+      final t = TermInfo.fromJson({'id': 'z', 'status': 'saved', 'asleep': true});
+      expect(t.asleep, isTrue);
+      expect(t.running, isFalse);
+      expect(TermInfo.fromJson({'id': 'y', 'status': 'idle'}).asleep, isFalse);
+    });
   });
 
   test('command errors read as sentences', () {

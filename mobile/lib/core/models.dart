@@ -40,6 +40,7 @@ class TermInfo {
     this.exitCode,
     this.title,
     this.agent = false,
+    this.asleep = false,
   });
   final String id;
   final String name;
@@ -47,6 +48,8 @@ class TermInfo {
   /// Runs an AI agent (Claude Code, Codex, another agent CLI, or registered on
   /// the bus) — only these are chat characters.
   final bool agent;
+  /// Not running, and starts by itself when opened on the PC — a chat message wakes it.
+  final bool asleep;
   final String? title; // Claude Code session title
   final String status; // working | idle | approval | exited | saved | attached
   final String cwd;
@@ -75,6 +78,7 @@ class TermInfo {
         pendingMail: _i(j['pendingMail']),
         exitCode: _as<int>(j['exitCode']),
         title: _as<String>(j['title']),
+        asleep: j['asleep'] == true,
         agent: j['agent'] == true || (j['agent'] == null && (j['type'] == 'claude' || j['type'] == 'codex')),
       );
 }
