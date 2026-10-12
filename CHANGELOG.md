@@ -31,6 +31,15 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/); versions
 - **The Win32 helper can no longer crash the app** when it dies mid-call.
 - **Agent bus:** `ttl` actually limits hops now (0 was read as "default"); control characters are stripped from messages so one agent cannot inject terminal escape sequences into another; `topics.json`/`profiles.json` are written atomically; renamed terminals are visible to `who`/`send` immediately; `termivin send --ask <to> <text>` no longer drops the recipient.
 
+## [0.5.0] — 2026-09-07
+
+Managing a workspace full of agents becomes practical: the Terminals card doubles as a manager, and an opt-in Auto-listen mode ends the "agent goes deaf after a minute" story by pressing Enter on `termivin recv` for you when a nudge is safe to type.
+
+### Added
+
+- **Agent management inside the Terminals card.** A workspace grows to a dozen agents fast — the compact per-terminal list stops being enough. The Terminals card now carries a search box (matches both name and role), a row of status chips (All / Working / Idle / Approval / Off bus / Exited / Saved), and a per-row `⋯` menu with the same actions the pane's own `⋯` menu offers plus the dashboard-native ones — **Open in canvas, Rename, Push, Connect, Restart, Stop, Open folder, Remove**. Below the list a bulk-action strip surfaces the common one-clicks: **⚡ Restore all saved**, **📬 Push all with unread mail**, **🔗 Connect all off-bus**. Every bulk button is behind a confirm dialog, and the button only appears when its target set is non-empty. The count next to the card title shows "N of M" when a filter is active.
+- **Auto-listen mode — a per-agent opt-in that keeps agents from going deaf.** The agent CLIs have no event loop between turns, so `termivin recv --wait 60` returns and the agent has to remember to call it again; in practice a few minutes in, they forget. Turn Auto-listen on for an agent (pane `⋯` menu → *🎧 Auto-listen for mail…* or the same item on the dashboard row menu, both behind a confirm because this is the one place we press Enter for you) and Termivin types `termivin recv --wait 60` **followed by Enter** into the pane whenever mail arrives, provided every guard passes: the terminal is an agent CLI, is running, is idle (not working, not at an approval prompt), has been quiet for at least 8 s, and hasn't been nudged in the last 30 s. Bursty mail collapses into a single nudge — five messages in 400 ms fire one recv, since the first one drains all five. Mail that arrives while the agent is busy waits: as soon as the terminal turns idle, the nudge fires. A small 🎧 badge on the pane header and dashboard row shows when Auto-listen is on; a bulk **🎧 Auto-listen on N** button in the Terminals card turns it on across every eligible agent at once.
+
 ## [0.4.0] — 2026-09-01
 
 The workspace dashboard learns to surface who is waiting on whom, the agent bus stops silently dropping mail after long sessions, and the app picks up nine new themes including its first two light modes.

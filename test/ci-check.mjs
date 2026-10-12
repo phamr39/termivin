@@ -46,6 +46,7 @@ const ESM = [
   'src/renderer/themes.js',
   'src/renderer/remote-commands.js',
   'src/shared/approval.js',
+  'src/renderer/auto-listen.js',
 ];
 
 for (const f of CJS) {
