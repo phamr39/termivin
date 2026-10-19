@@ -1,18 +1,24 @@
 // Sleeping terminals. An idle Claude Code session holds a few hundred MB, and
 // a workspace full of them costs gigabytes while doing nothing. So:
 //
-//   * When the app starts (or a workspace is opened for the first time) only
-//     the terminals that are on screen come back. Minimized ones stay asleep
-//     until they are opened — restored from the dock, opened from a dashboard
-//     or the home map, peeked at.
+//   * Nothing starts by itself when the app starts or a workspace is opened:
+//     each terminal shows its Resume / Start buttons until you press one
+//     (header: Restore all). Settings → Terminals → "Start terminals when a
+//     workspace opens" (state.autoStartOnOpen, off by default) brings back
+//     the old way: on-screen terminals start with their workspace, minimized
+//     ones when they are opened — restored from the dock, opened from a
+//     dashboard or the home map, peeked at.
 //   * A minimized terminal that is still working keeps running. Once it has
 //     finished — the agent is idle at its prompt, no command is running in the
 //     shell — and nothing has happened in it for `sleepAfterMin` minutes
 //     (Settings → Terminals, default 30), it is put to sleep: the tail of its
-//     screen is saved, the process ends, and opening it resumes it with its
-//     restore command, exactly like after a restart of the app.
+//     screen is saved, the process ends, and it is left exactly like after a
+//     restart of the app (resumed with its restore command when started).
 //   * Terminals marked "Keep awake", and agents with Auto-listen on (they wait
-//     for mail by design), never sleep and always come back on start.
+//     for mail by design), never sleep — and, with auto-start on, always come
+//     back with their workspace.
+//   * A message from the phone to a terminal that is not running starts it
+//     (an explicit request for that terminal), whatever the setting.
 //
 // While it runs, a Claude Code terminal's session id is remembered
 // (meta.claudeSessionId, read from Claude Code's own process registry by the
@@ -75,13 +81,20 @@ export function keepsAwake(meta) {
   return !!(meta && (meta.keepAwake || meta.autoListen));
 }
 
-// Started together with its workspace (app start, first visit): on screen,
-// or a terminal that never sleeps.
-export function restoresWithWorkspace(meta) {
-  return !meta.minimized || keepsAwake(meta);
+// Do terminals start by themselves when their workspace (or they) are opened?
+// Off unless turned on in Settings → Terminals.
+export function startsOnOpen() {
+  const state = deps.getState();
+  return !!(state && state.autoStartOnOpen === true);
 }
 
-// Not running and will resume by itself as soon as it is opened.
+// Started together with its workspace (app start, first visit) — only with
+// auto-start on: on screen, or a terminal that never sleeps.
+export function restoresWithWorkspace(meta) {
+  return startsOnOpen() && (!meta.minimized || keepsAwake(meta));
+}
+
+// Minimized and not running (and would resume with its restore command).
 export function isAsleep(meta) {
   return !!meta && !meta.external && !!meta.minimized && meta.autoRestore !== false &&
     deps.getStatus(meta.id) === 'saved';
@@ -95,8 +108,15 @@ export function forget(termId) {
   minimizedAt.delete(termId);
 }
 
-// Opening a terminal wakes it. Terminals that opted out of auto-restore keep
-// their Resume / Fresh start buttons instead.
+// Opening a terminal (dock, dashboard, home map, peek) starts it — with
+// auto-start on. Otherwise its Resume / Start buttons wait for a click.
+export async function wakeOnOpen(termId) {
+  return startsOnOpen() ? wake(termId) : false;
+}
+
+// Start a terminal that is not running with its restore command (phone
+// message, wakeOnOpen). Terminals that opted out of auto-restore keep their
+// Resume / Fresh start buttons instead.
 export async function wake(termId) {
   const found = deps.findTerminal(termId);
   if (!found) return false;

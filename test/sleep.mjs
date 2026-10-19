@@ -89,9 +89,13 @@ function reset() {
   });
 }
 
-// who comes back with the workspace
+// who comes back with the workspace — by default nobody (press Resume)
 reset();
-check('on-screen terminal restores with its workspace', Sleep.restoresWithWorkspace({ minimized: false }));
+check('auto-start is off by default', !Sleep.startsOnOpen());
+check('…so not even an on-screen terminal starts with its workspace', !Sleep.restoresWithWorkspace({ minimized: false }));
+check('…nor a "Keep awake" one', !Sleep.restoresWithWorkspace({ minimized: true, keepAwake: true }));
+state.autoStartOnOpen = true;
+check('auto-start on: on-screen terminal restores with its workspace', Sleep.restoresWithWorkspace({ minimized: false }));
 check('minimized terminal stays asleep on start', !Sleep.restoresWithWorkspace({ minimized: true }));
 check('"Keep awake" terminal restores even when minimized', Sleep.restoresWithWorkspace({ minimized: true, keepAwake: true }));
 check('Auto-listen agent restores even when minimized', Sleep.restoresWithWorkspace({ minimized: true, autoListen: true }));
@@ -228,6 +232,18 @@ term('z2', { autoRestore: false }, null);
 terms.get('z2').rt = null;
 check('a terminal with auto-restore off is not started by opening it', (await Sleep.wake('z2')) === false);
 check('wake on an unknown terminal does nothing', (await Sleep.wake('nope')) === false);
+
+// opening a terminal starts it only with auto-start on; a phone message (wake) always does
+reset();
+term('o', {}, null);
+terms.get('o').rt = null;
+check('auto-start off: opening a terminal does not start it', (await Sleep.wakeOnOpen('o')) === false && !spawned.length);
+state.autoStartOnOpen = true;
+check('auto-start on: opening a terminal starts it', (await Sleep.wakeOnOpen('o')) === true && spawned.join() === 'o');
+reset();
+term('p', {}, null);
+terms.get('p').rt = null;
+check('a phone message starts a terminal even with auto-start off', (await Sleep.wake('p')) === true && spawned.join() === 'p');
 
 // refreshSession (before a restart)
 reset();

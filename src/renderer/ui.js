@@ -187,10 +187,11 @@ export async function closeOrRemoveTerminal(termId) {
   renderAll();
 }
 
-// Opening a sleeping terminal starts it again (see sleep.js). Called after the
-// pane is on screen, so the terminal is sized to it before the process starts.
+// Opening a terminal that is not running starts it — only with auto-start on
+// (Settings → Terminals; see sleep.js). Called after the pane is on screen, so
+// the terminal is sized to it before the process starts.
 function wakeTerminal(termId) {
-  Sleep.wake(termId).catch(() => {});
+  Sleep.wakeOnOpen(termId).catch(() => {});
 }
 
 // Keep awake: never put to sleep when minimized, and always restored on start.
@@ -758,7 +759,7 @@ export function renderTabs() {
     const info = typeInfo(t.external ? 'external' : t.type);
     const tab = el('div', 'tab' + (t.id === ws.activeTerminalId ? ' active' : '') + (t.minimized ? ' minimized' : ''));
     tab.dataset.termId = t.id;
-    if (Sleep.isAsleep(t)) tab.title = `${t.name} — asleep 💤, starts when you open it`;
+    if (Sleep.isAsleep(t)) tab.title = `${t.name} — asleep 💤, ${Sleep.startsOnOpen() ? 'starts when you open it' : 'open it and press Resume'}`;
     tab.draggable = true;
 
     const dot = el('span', 'dot st-' + TM.getStatus(t.id));
@@ -1351,7 +1352,7 @@ function setDockSleep(chip, t) {
   const asleep = Sleep.isAsleep(t);
   chip.classList.toggle('asleep', asleep);
   const state = asleep
-    ? 'asleep — starts again when you open it'
+    ? (Sleep.startsOnOpen() ? 'asleep — starts again when you open it' : 'not running — open it and press Resume')
     : t.keepAwake ? 'kept awake' : null;
   const title = `${t.name}${state ? ` (${state})` : ''} — click to restore · drag onto a group or another chip to group · right-click for options`;
   if (chip.title !== title) chip.title = title;
@@ -1459,9 +1460,11 @@ function buildOverlay(overlay, t, st) {
     mkBtn('Remove', 'btn-ghost btn-sm btn-danger-text', () => closeOrRemoveTerminal(t.id));
   } else if (st === 'saved') {
     box.appendChild(el('div', 'overlay-label', 'Not running'));
-    if (t.restoreCommand && t.savedTail && t.savedTail.length) {
+    // Resume = what an automatic restore does: the restore command (Claude:
+    // its own session) with the last screen replayed above it.
+    if ((t.savedTail && t.savedTail.length) || t.claudeSessionId) {
       mkBtn('↻ Resume', 'btn-primary btn-sm', () => startTerminal(t, true));
-      mkBtn('▶ Fresh start', 'btn-ghost btn-sm', () => startTerminal(t, false));
+      if (t.restoreCommand) mkBtn('▶ Fresh start', 'btn-ghost btn-sm', () => startTerminal(t, false));
     } else {
       mkBtn('▶ Start', 'btn-primary btn-sm', () => startTerminal(t, false));
     }
@@ -2494,8 +2497,15 @@ function setupSettings() {
     renderThemeList();
     const min = S.getState().sleepAfterMin;
     $('#set-sleep-min').value = Number.isFinite(min) ? min : Sleep.DEFAULT_SLEEP_MIN;
+    $('#set-autostart').checked = Sleep.startsOnOpen();
     overlay.classList.remove('hidden');
     syncExternalRects();
+  });
+  $('#set-autostart').addEventListener('change', (e) => {
+    S.getState().autoStartOnOpen = !!e.target.checked;
+    S.scheduleSave();
+    renderDock();
+    renderTabs();
   });
   $('#set-sleep-min').addEventListener('change', (e) => {
     const v = Math.round(Number(e.target.value));

@@ -58,6 +58,7 @@ const ids = await page.evaluate(async ({ isWin, hasClaude, root }) => {
     });
   }
   st.sleepAfterMin = 30;
+  st.autoStartOnOpen = false; // the default
   S.saveNowSync();
   return { onScreen: onScreen.id, docked: docked.id, busy: busy.id, claude: claude && claude.id };
 }, { isWin, hasClaude, root: process.cwd() });
@@ -67,8 +68,6 @@ async function reload() {
   await page.reload();
   await page.waitForFunction(() => window.__termivin && window.__termivin.Sleep, null, { timeout: 15000 });
 }
-await reload();
-
 const status = (id) => page.evaluate((id) => window.__termivin.TM.getStatus(id), id);
 async function waitStatus(id, want, ms = 15000) {
   const end = Date.now() + ms;
@@ -81,7 +80,33 @@ async function waitStatus(id, want, ms = 15000) {
   return s;
 }
 
-check('on-screen terminal is restored on start', ['working', 'idle'].includes(await waitStatus(ids.onScreen, ['working', 'idle'])));
+// Default: nothing starts by itself — each terminal waits for its button.
+await reload();
+await page.waitForTimeout(3000);
+const allIds = Object.values(ids).filter(Boolean);
+const after = await Promise.all(allIds.map(status));
+check('auto-start off (default): no terminal starts after a restart', after.every((s) => s === 'saved'), after);
+check('…the header offers "Restore all" for the on-screen ones',
+  await page.evaluate(() => !document.getElementById('ws-restore-btn').classList.contains('hidden')));
+await page.click(`#dock .dock-chip[data-term-id="${ids.docked}"]`);
+await page.waitForTimeout(2000);
+check('…opening a minimized one puts it on the canvas without starting it',
+  (await status(ids.docked)) === 'saved' && await page.evaluate((id) => !window.__termivin.S.findTerminal(id).meta.minimized, ids.docked));
+const startBtn = `.pane[data-term-id="${ids.docked}"] .pane-overlay .btn-primary`;
+check('…it shows its start button', await page.isVisible(startBtn));
+await page.click(startBtn);
+check('…and pressing it starts the terminal', ['working', 'idle'].includes(await waitStatus(ids.docked, ['working', 'idle'])));
+
+// With "Start terminals when a workspace opens" on: the sleep behaviour.
+await page.evaluate((id) => {
+  const { S } = window.__termivin;
+  S.getState().autoStartOnOpen = true;
+  S.findTerminal(id).meta.minimized = true;
+  S.saveNowSync();
+}, ids.docked);
+await reload();
+
+check('auto-start on: on-screen terminal is restored on start', ['working', 'idle'].includes(await waitStatus(ids.onScreen, ['working', 'idle'])));
 await page.waitForTimeout(1500);
 check('minimized terminal stays asleep on start', (await status(ids.docked)) === 'saved');
 check('minimized terminal with a startup command stays asleep too', (await status(ids.busy)) === 'saved');
@@ -108,7 +133,12 @@ await page.click(`.pane[data-term-id="${ids.docked}"] .pane-min`);
 check('minimizing keeps it running', ['working', 'idle'].includes(await status(ids.docked)));
 // shorten the timeout to ~1 s; wait until both shells sit idle at their prompt
 await page.evaluate(() => { window.__termivin.S.getState().sleepAfterMin = 0.02; });
-check('docked shell goes idle', (await waitStatus(ids.docked, ['idle'], 20000)) === 'idle');
+const dockedIdle = (await waitStatus(ids.docked, ['idle'], 20000)) === 'idle';
+check('docked shell goes idle', dockedIdle, dockedIdle ? undefined : await page.evaluate(async (id) => ({
+  status: window.__termivin.TM.getStatus(id),
+  screen: window.__termivin.TM.getPreview(id, 6),
+  procs: ((await window.termivin.statsSample([{ termId: id }])).byKey || {})[id],
+}), ids.docked));
 check('busy shell looks idle on screen (its command prints nothing)', (await waitStatus(ids.busy, ['idle'], 20000)) === 'idle');
 await page.waitForTimeout(1500);
 const probe = await page.evaluate((ids) => window.termivin.ptyProbe([
@@ -161,6 +191,7 @@ await page.evaluate(() => {
   st.workspaces = [];
   S.addWorkspace('Workspace 1');
   st.sleepAfterMin = 30;
+  st.autoStartOnOpen = false;
   S.saveNowSync();
 });
 await cdp.close();

@@ -3,6 +3,16 @@
 All notable changes to Termivin are documented here.
 Format loosely follows [Keep a Changelog](https://keepachangelog.com/); versions follow [SemVer](https://semver.org/).
 
+## [0.6.1] — 2026-10-19
+
+### Changed
+
+- **Nothing starts by itself after a restart.** Opening a workspace no longer launches its terminals — not even the ones on screen: each shows **↻ Resume** (the restore command, Claude Code in its own session, with the last screen replayed) until you press it, or press **↻ Restore all** in the header. Opening a minimized terminal no longer starts it either. The previous behaviour is one checkbox away: ⚙ Settings → **Terminals** → *Start terminals when a workspace opens*. A message from the phone still starts the terminal it is sent to.
+
+### Fixed
+
+- A stopped shell that has a saved screen but no restore command offered only *▶ Start*, which dropped the replay of its last screen; it now offers **↻ Resume** like every other terminal with a history.
+
 ## [0.6.0] — 2026-10-12
 
 Terminals you are not looking at stop costing memory, the phone app arrives (self-hosted relay + Flutter app), and Claude Code terminals resume their own conversation instead of the newest one in the folder.

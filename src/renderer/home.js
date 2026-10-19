@@ -299,7 +299,7 @@ export function openPeek(termId) {
     TM.fitTerminal(termId);
     TM.refreshTerminal(termId);
     TM.focusTerminal(termId);
-    Sleep.wake(termId).catch(() => {}); // looking at a sleeping terminal starts it
+    Sleep.wakeOnOpen(termId).catch(() => {}); // with auto-start on, looking at a sleeping terminal starts it
   });
 }
 

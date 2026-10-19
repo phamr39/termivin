@@ -97,7 +97,7 @@
         <input id="nt-restore" type="text" placeholder="e.g. claude --continue" />
       </div>
       <div class="form-row checkbox-row">
-        <label><input id="nt-autorestore" type="checkbox" checked /> Auto-restore when reopening this workspace</label>
+        <label><input id="nt-autorestore" type="checkbox" checked /> Auto-restore when reopening this workspace <span class="hint">— if Settings → Terminals → “Start terminals when a workspace opens” is on</span></label>
       </div>
       <div class="modal-actions">
         <button id="nt-cancel" class="btn btn-ghost">Cancel</button>
@@ -120,8 +120,13 @@
         <div id="theme-list" class="theme-list"></div>
       </div>
       <div class="settings-pane hidden" data-pane="terminals">
+        <div class="settings-section-title">Starting</div>
+        <div class="settings-note">An idle AI agent still holds a few hundred MB of memory, so after a restart nothing starts by itself: open a terminal and press <b>↻ Resume</b> (or <b>↻ Restore all</b> in the header for every terminal on the canvas). Claude Code terminals resume their own conversation.</div>
+        <div class="form-row checkbox-row">
+          <label><input id="set-autostart" type="checkbox" /> Start terminals when a workspace opens <span class="hint">— on-screen ones right away, minimized ones when you open them</span></label>
+        </div>
         <div class="settings-section-title">Sleep</div>
-        <div class="settings-note">An idle AI agent still holds a few hundred MB of memory. When Termivin starts, only the terminals on screen come back; minimized ones stay asleep (💤) until you open them. A minimized terminal keeps running while it works; once it has finished and nothing has happened in it for this long, it falls asleep too — its last screen is kept and opening it resumes it (Claude Code: the same conversation).</div>
+        <div class="settings-note">A minimized terminal keeps running while it works; once it has finished and nothing has happened in it for this long, it falls asleep (💤) — its last screen is kept and the process ends, just like after a restart.</div>
         <div class="form-row">
           <label for="set-sleep-min">Sleep minimized terminals after <span class="hint">— minutes without activity; 0 = never</span></label>
           <input id="set-sleep-min" type="number" min="0" max="1440" step="5" />
