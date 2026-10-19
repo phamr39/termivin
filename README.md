@@ -39,6 +39,8 @@ termivin --update     # -u   same as "termivin update"
 termivin --debug      # launch with the DevTools remote debugging port (9222) open
 ```
 
+`termivin update` installs only a **newer** version, and never while Termivin is open (its files are in use — on Windows npm would fail half-way): it waits until you close the window, installs, and reopens Termivin. Typed into one of Termivin's own terminals, it hands the job to a background helper that does the same once Termivin has quit (log: `termivin-update.log` in your temp folder).
+
 Run from **inside a Termivin terminal**, the same command is the agent-bus client — this is how AI agents in your workspaces talk to each other:
 
 ```bash

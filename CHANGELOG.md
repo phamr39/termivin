@@ -11,6 +11,7 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/); versions
 
 ### Fixed
 
+- **`termivin update` works while Termivin is open.** It used to run `npm install -g` straight away — on Windows the running app holds its files, so npm failed half-way (EBUSY/EPERM) and could leave a broken install. Now it waits until you close Termivin, installs, and reopens it with the same profile; typed into a Termivin terminal (which closing the app ends), a detached helper does it after the app has quit. It also no longer "updates" to an older published version.
 - A stopped shell that has a saved screen but no restore command offered only *▶ Start*, which dropped the replay of its last screen; it now offers **↻ Resume** like every other terminal with a history.
 
 ## [0.6.0] — 2026-10-12

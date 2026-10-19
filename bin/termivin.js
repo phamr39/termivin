@@ -6,6 +6,8 @@
 'use strict';
 
 const { spawn, spawnSync } = require('child_process');
+const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const bus = require('../src/bus-client');
 const { ensureMacBundleName } = require('../src/mac-app-name');
@@ -56,28 +58,166 @@ Homepage: ${pkg.homepage}
 `.trim());
 }
 
+// "1.2.3" > "1.2.0"? (pre-release tags are ignored)
+function isNewer(a, b) {
+  const pa = String(a).split(/[.-]/).slice(0, 3).map((n) => parseInt(n, 10) || 0);
+  const pb = String(b).split(/[.-]/).slice(0, 3).map((n) => parseInt(n, 10) || 0);
+  for (let i = 0; i < 3; i++) if (pa[i] !== pb[i]) return pa[i] > pb[i];
+  return false;
+}
+
+function sleepMs(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+// Processes of THIS install's Electron, i.e. Termivin is open. Its files are
+// in use then: Windows refuses to replace them (npm would fail half-way and
+// leave a broken install), and elsewhere the running app would mix old and
+// new files. So an update waits for it to quit.
+// → { pids, flags } — flags: the launch options worth reopening it with.
+function runningApp() {
+  const none = { pids: [], flags: [] };
+  let exe;
+  try {
+    exe = path.resolve(require('electron'));
+  } catch {
+    return none;
+  }
+  let procs = []; // [{ pid, cmd }]
+  try {
+    if (isWin) {
+      const ps = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+        "Get-CimInstance Win32_Process -Filter \"Name='electron.exe'\" | ForEach-Object { \"$($_.ProcessId)|$($_.ExecutablePath)|$($_.CommandLine)\" }"],
+      { encoding: 'utf8', windowsHide: true, timeout: 30000 });
+      procs = String(ps.stdout || '').split(/\r?\n/)
+        .map((l) => l.split('|'))
+        .filter(([pid, p]) => pid && p && path.resolve(p.trim()).toLowerCase() === exe.toLowerCase())
+        .map(([pid, , ...cmd]) => ({ pid: Number(pid), cmd: cmd.join('|') }));
+    } else {
+      const ps = spawnSync('ps', ['-axo', 'pid=,command='], { encoding: 'utf8' });
+      procs = String(ps.stdout || '').split('\n')
+        .map((l) => l.trim().match(/^(\d+)\s+(.*)$/))
+        .filter((m) => m && (m[2] === exe || m[2].startsWith(exe + ' ')))
+        .map((m) => ({ pid: Number(m[1]), cmd: m[2] }));
+    }
+  } catch {
+    return none;
+  }
+  // The main process (helpers carry --type=…) tells how it was started.
+  const main = procs.find((p) => !/--type=/.test(p.cmd));
+  return { pids: procs.map((p) => p.pid), flags: main ? launchFlags(main.cmd) : [] };
+}
+
+// A separate profile or the debug port, so a dev/test instance reopens as itself.
+function launchFlags(cmd) {
+  const flags = [];
+  const dir = /"--user-data-dir=([^"]+)"|--user-data-dir=(\S+)/.exec(cmd);
+  if (dir) flags.push('--user-data-dir=' + (dir[1] || dir[2]));
+  const port = /--remote-debugging-port=(\d+)/.exec(cmd);
+  if (port) flags.push('--remote-debugging-port=' + port[1]);
+  return flags;
+}
+
+function alive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err.code === 'EPERM';
+  }
+}
+
+function waitForExit(pids) {
+  while (pids.some(alive)) sleepMs(1000);
+}
+
+// TERMIVIN_UPDATE_FROM=<tarball or spec> installs that instead of the newest
+// published version (and skips the registry check) — for testing an update.
+const updateFrom = process.env.TERMIVIN_UPDATE_FROM || '';
+
+function installLatest(opts = {}) {
+  return spawnSync(npm, ['install', '-g', updateFrom || `${pkg.name}@latest`], { ...npmSpawnOpts, ...opts });
+}
+
+// Start the freshly installed version (same place on disk as this one), not
+// as a child of the terminal it was typed into.
+function relaunch(flags = []) {
+  const env = { ...process.env };
+  for (const k of Object.keys(env)) if (k.startsWith('TERMIVIN_')) delete env[k];
+  const child = spawn(process.execPath, [path.join(root, 'bin', 'termivin.js'), ...flags], {
+    detached: true, stdio: 'ignore', cwd: os.homedir(), env, windowsHide: true,
+  });
+  child.unref();
+}
+
 function runUpdate() {
   console.log(`Termivin ${pkg.version} - checking for a newer release...`);
   let latest = '';
-  try {
+  if (!updateFrom) try {
     const view = spawnSync(npm, ['view', pkg.name, 'version'], { encoding: 'utf8', ...npmSpawnOpts });
     if (view.status === 0) latest = String(view.stdout || '').trim();
   } catch {}
 
-  if (latest && latest === pkg.version) {
-    console.log(`Already up to date (${pkg.version}).`);
+  if (latest && !isNewer(latest, pkg.version)) {
+    console.log(`Already up to date (${pkg.version}${latest !== pkg.version ? `; the newest published is ${latest}` : ''}).`);
     return 0;
   }
   if (latest) console.log(`Updating ${pkg.version} -> ${latest}...`);
+  else if (updateFrom) console.log('Installing ' + updateFrom + '...');
   else console.log('Could not reach the npm registry; attempting update anyway...');
 
-  const res = spawnSync(npm, ['install', '-g', `${pkg.name}@latest`], { stdio: 'inherit', ...npmSpawnOpts });
+  const { pids, flags } = runningApp();
+  if (pids.length && process.env.TERMIVIN_AGENT) {
+    // Typed into one of Termivin's own terminals: closing Termivin ends this
+    // process too, so a detached helper does the update once it has quit.
+    const log = path.join(os.tmpdir(), 'termivin-update.log');
+    const out = fs.openSync(log, 'w');
+    const child = spawn(process.execPath, [path.join(root, 'bin', 'termivin.js'), '__update-after-quit', pids.join(','), ...flags], {
+      detached: true, stdio: ['ignore', out, out], cwd: os.homedir(), windowsHide: true,
+    });
+    child.unref();
+    console.log('Close Termivin (its terminals are saved): the update installs as soon as it has quit, then Termivin reopens.');
+    console.log('Log: ' + log);
+    return 0;
+  }
+  if (pids.length) {
+    console.log('Termivin is open. Close its window (your terminals are saved) and the update starts right after. Ctrl+C to cancel.');
+    waitForExit(pids);
+  }
+
+  const res = installLatest({ stdio: 'inherit' });
   if (res.error) {
     console.error('Update failed: ' + res.error.message);
     return 1;
   }
-  if (res.status === 0) console.log('Termivin updated. Relaunch it to use the new version.');
+  if (res.status === 0) {
+    if (pids.length) {
+      relaunch(flags);
+      console.log('Termivin updated and reopened.');
+    } else {
+      console.log('Termivin updated. Start it with: termivin');
+    }
+  } else if (isWin) {
+    console.error('Update failed. If npm reported EBUSY/EPERM, a Termivin window is still open — close it and run "termivin update" again.');
+  }
   return res.status || 0;
+}
+
+// The detached helper started by runUpdate from inside a Termivin terminal.
+function updateAfterQuit(pidList, flags) {
+  const pids = String(pidList || '').split(',').map(Number).filter(Boolean);
+  console.log(`${new Date().toISOString()} waiting for Termivin (${pids.join(', ')}) to quit…`);
+  waitForExit(pids);
+  sleepMs(1500); // let the last helper processes release their files
+  console.log(`${new Date().toISOString()} installing ${updateFrom || pkg.name + '@latest'}…`);
+  const res = installLatest({ stdio: 'inherit' });
+  if (res.status === 0) {
+    console.log(`${new Date().toISOString()} updated; reopening Termivin`);
+    relaunch(flags);
+    return 0;
+  }
+  console.log(`${new Date().toISOString()} npm exited with ${res.status}${res.error ? ': ' + res.error.message : ''}`);
+  return res.status || 1;
 }
 
 function launch() {
@@ -115,6 +255,9 @@ function main() {
   }
   if (cmd === 'update' || has('-u', '--update')) {
     return runUpdate();
+  }
+  if (cmd === '__update-after-quit') {
+    return updateAfterQuit(argv[1], argv.slice(2));
   }
   return launch();
 }
