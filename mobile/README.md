@@ -25,8 +25,9 @@ Laid out like Telegram:
 **Android** — a ready APK is built by `flutter build apk --release`
 (`build/app/outputs/flutter-apk/app-release.apk`; `--split-per-abi` gives a
 smaller `app-arm64-v8a-release.apk` for phones). Copy it to the phone and
-open it (allow installing from this source). The release build is signed
-with the debug key — fine for sideloading; see *Publishing* for store builds.
+open it (allow installing from this source). Release builds are signed with
+the Termivin release key when `android/key.properties` is present (see
+*Publishing*), otherwise with the build machine's debug key.
 
 **iOS** — needs a Mac with Xcode (iOS builds cannot be made on Windows):
 
@@ -72,7 +73,13 @@ side is done.
 
 ## Publishing
 
-- Android: create an upload keystore and a `key.properties`, reference it in
-  `android/app/build.gradle.kts` (`signingConfigs`), then
-  `flutter build appbundle`.
+- Android: put the release keystore at `android/app/termivin-release.jks` and
+  its passwords in `android/key.properties` (`storeFile=termivin-release.jks`,
+  `storePassword`, `keyAlias`, `keyPassword`; both are git-ignored), then
+  `flutter build apk --release --split-per-abi` or `flutter build appbundle`.
+  CI signs the same way when the repo has the secrets
+  `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`,
+  `ANDROID_KEY_PASSWORD`. Keep the keystore safe: Android only accepts an
+  update signed with the same key. (APKs built before 1.0.1+2 were
+  debug-signed — uninstall those once before installing a release-signed one.)
 - iOS: `flutter build ipa` on a Mac, upload with Transporter/Xcode.

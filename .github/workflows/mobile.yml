@@ -62,6 +62,18 @@ jobs:
           channel: stable
           cache: true
       - run: flutter pub get
+      # Sign with the Termivin release key when the repo has its secrets
+      # (ANDROID_KEYSTORE_BASE64 + passwords); otherwise the APK is debug-signed.
+      - name: Release keystore
+        env:
+          KS_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -z "$KS_B64" ]; then echo "No release key secrets: debug-signed APK"; exit 0; fi
+          echo "$KS_B64" | base64 -d > android/app/termivin-release.jks
+          printf 'storeFile=termivin-release.jks\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n' "$KS_PASS" "$KEY_ALIAS" "$KEY_PASS" > android/key.properties
       - run: flutter build apk --release --split-per-abi
       - name: Name the APKs
         run: |
