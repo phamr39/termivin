@@ -862,6 +862,7 @@ function startTermiAgent() {
       const res = await termProbe.probe([{ termId, pid: proc.pid, shell: false, claude: true }]);
       return !!(res && res[termId] && res[termId].session && res[termId].session.id);
     },
+    onNativeMessage: (msg) => { bus.recordNative(msg); },
   });
   const saved = readState();
   if (saved) termiagent.setState(saved);

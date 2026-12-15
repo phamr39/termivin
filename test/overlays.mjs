@@ -31,14 +31,14 @@ const ids = await page.evaluate(async () => {
   const ws1 = state.workspaces[0];
   ws1.name = 'BeaverX';
   ws1.view = 'canvas';
-  const mk = (ws, name, min) => {
-    const t = S.addTerminal(ws.id, { name, type: 'claude', cwd: 'D:\\Work', autoRestore: false });
+  const mk = (ws, name, min, type = 'claude') => {
+    const t = S.addTerminal(ws.id, { name, type, cwd: 'D:\\Work', autoRestore: false });
     t.minimized = !!min;
     return t.id;
   };
   mk(ws1, 'GlobalMonitor', true);
   mk(ws1, 'SocialFetcher', true);
-  mk(ws1, 'Webapp', true);
+  mk(ws1, 'Webapp', true, 'codex'); // a non-Claude agent: the bus matters here
   const open1 = mk(ws1, 'TermiSafari', false);
   const ws2 = S.addWorkspace('Modoc');
   mk(ws2, 'LandingPage', false);

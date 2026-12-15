@@ -3,6 +3,32 @@
 All notable changes to Termivin are documented here.
 Format loosely follows [Keep a Changelog](https://keepachangelog.com/); versions follow [SemVer](https://semver.org/).
 
+## [0.7.1] — 2026-12-15
+
+### Added
+
+- **Approve everything from your phone: every agent has Remote Control.** Workers now start with Claude Code's Remote Control too, so each agent of a workspace is a session in the Claude app, and a permission question is answered in the session that asks — one tap, without the manager carrying it. Turn on `/config` → *Push when actions required* in Claude Code to be notified. The switch is in the bar of the dashboard's chat panel: **📱 every agent** (default) or **📱 manager only**, which is how 0.7.0 worked. A running agent keeps what it was started with until its next start.
+- **Session names you can read in a list: `[Workspace] Terminal`.** `[Ocean Park] Api` for a worker, `[Ocean Park] Boss (manager)` for the manager — in the Claude app, in `termivin workers`, and as the address agents message. The `Ocean-Park-Api` form of 0.7.0 is still understood by the `termivin` commands, and those now show a worker's short name (`termivin wake Api`) next to its session name.
+- When a worker is on the phone, the app no longer types a notice into the manager for its questions — you would be asked twice. Two things still go through the manager: the *"trust this folder?"* question (Claude Code asks it before Remote Control exists) and an action auto mode blocked. A question still open after three minutes is reported to the manager after all, in case the phone never showed it.
+
+- **A chat with the manager on the workspace dashboard, beside the map.** The left half of the dashboard is the manager's own terminal, borrowed from the canvas while the dashboard is open: type there and it goes straight into its Claude Code session; its questions to you (`termivin approve`, `spawn-extra`, `remove`) appear there too. The header shows its state and the name the conversation has in the Claude app. **Drag the bar between the chat and the map to resize the two halves** (double-click: half and half; ← → when focused); each workspace remembers its split. ◂ folds the chat into a strip, ⤢ shows the same terminal as a normal pane in the canvas. A workspace without a manager gets a short explanation there, with *New manager terminal* and *Make "X" the manager*.
+- **The manager runs its workers.** New commands for the manager: `termivin stop <worker>` (the conversation is kept), `termivin restart <worker>` (in place), and `termivin remove <worker>` — the last one behind a rule that makes Claude Code ask you first; the worker's folder is not touched.
+- **The dashboard shows who talks to whom again.** A Claude Code `PostToolUse` hook in the agents' rules runs `termivin hook` after every cross-session message; the map draws the line between the two agents and the message is listed under *Agent messages* (first line only). The hook prints nothing and cannot fail a tool call.
+
+### Changed
+
+- The agents' role instructions describe both ways a question gets answered. A workspace linked to a folder keeps its own copies (`.termivin/roles/*.md`): delete them to get the new text.
+- **Claude Code agents talk through Claude Code only; the agent bus is now for Codex.** Manager ↔ worker and worker ↔ worker messages are `SendMessage` to a session name, and workers may now ask each other directly. The bus keeps one job: messages to and from agents that are not Claude Code (Codex, a custom agent CLI), so Claude Code ↔ Codex. It refuses a message from one Claude Code terminal to another — with or without a TermiAgent role, topics included — and says to use `SendMessage`; a broadcast from Claude Code skips the other Claude Code terminals. A TermiAgent's rules still allow `termivin who / send / recv / register`, and its instructions say to use them only for a terminal that cannot receive `SendMessage`. A Claude Code pane shows the 🔗 connect button only when its workspace has a non-Claude agent, and the dashboard draws TermiAgents by role instead of "off the bus". `termivin send owner` and the phone app are unchanged.
+- **Breaking for setups that ran several Claude Code terminals on the bus without roles:** they no longer reach each other there. Give them a TermiAgent role (⋯ menu) — that is what gives a Claude Code session a name the others can write to.
+- **The manager's authority comes from the role.** It covers every worker of the workspace; a manager appointed later manages the workers that were already there — the ones its predecessor opened included — and starts its own count of new workers. One manager per workspace, as before.
+- Creating a manager from the dashboard keeps you on the dashboard, where its chat appears.
+
+### Fixed
+
+- A terminal that was removed after exchanging messages no longer lingers on the workspace map as an "other workspace" chip.
+
+A workspace linked to a folder keeps its own copies of the role instructions and rules and Termivin never overwrites them: delete `.termivin/roles/*.md` and `.termivin/claude-settings.json` to get the new defaults.
+
 ## [0.7.0] — 2026-12-15
 
 A workspace can now be run by one agent: you talk to a manager, it runs the other terminals. And a workspace can live in a folder of a repository, so it follows you to another computer through git.

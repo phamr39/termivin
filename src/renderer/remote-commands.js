@@ -9,6 +9,7 @@ import * as Sleep from './sleep.js';
 import { TYPES, typeInfo, randomTerminalName, withPermissionMode, supportsPermissionMode } from './presets.js';
 import { renderAll } from './ui.js';
 import * as WsSync from './ws-sync.js';
+import * as AutoListen from './auto-listen.js';
 
 function need(termId) {
   const found = S.findTerminal(termId);
@@ -51,6 +52,21 @@ const handlers = {
     renderAll();
     if (res && res.ok === false) throw new Error(res.error || 'restart failed');
     return { command: TM.restartCommand(S.findTerminal(termId).meta) };
+  },
+
+  // `termivin remove <worker>` from the workspace's manager. Workers only: the
+  // owner approved it in the manager's session (a Claude Code "ask" rule).
+  async 'term.remove'({ termId }) {
+    const { ws, meta } = need(termId);
+    if (meta.role !== 'worker') throw new Error('only a worker can be removed this way');
+    TM.disposeTerminal(termId);
+    S.removeTerminal(termId);
+    AutoListen.forgetTerminal(termId);
+    Sleep.forget(termId);
+    await window.termivin.saveState(S.getState()); // main must know before the next command
+    WsSync.syncSoon(ws.id);
+    renderAll();
+    return { removed: true };
   },
 
   async 'term.rename'({ termId, name }) {

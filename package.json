@@ -1,7 +1,7 @@
 {
   "name": "termivin",
   "productName": "Termivin",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "description": "Workspace manager for terminals, optimized for AI CLI clients (Claude Code, Codex)",
   "keywords": [
     "terminal",
@@ -39,6 +39,7 @@
     "test:sleep-e2e": "node test/sleep-e2e.mjs 9223",
     "test:termiagent": "node test/workspace-files.mjs && node test/termiagent.mjs && node test/ws-sync.mjs",
     "test:termiagent-e2e": "node test/termiagent-e2e.mjs 9223",
+    "test:manager-chat": "node test/manager-chat.mjs 9223",
     "test:dashboards": "node test/dashboards.mjs 9223",
     "test:dock-groups": "node test/dock-groups.mjs 9223",
     "test:paste": "node test/paste.mjs 9223",

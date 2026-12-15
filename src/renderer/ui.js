@@ -4,14 +4,16 @@
 import * as S from './state.js';
 import * as TM from './term-manager.js';
 import {
-  TYPES, typeInfo, isAgentType, randomWorkspaceName, randomTerminalName,
+  TYPES, typeInfo, isAgentType, busMatters, randomWorkspaceName, randomTerminalName,
   PERMISSION_MODES, supportsPermissionMode, withPermissionMode, readPermissionMode,
 } from './presets.js';
 import { initDashData, onBusEvent } from './dash-data.js';
 import * as AutoListen from './auto-listen.js';
 import * as Sleep from './sleep.js';
+import { remoteSetting, REMOTE_ALL, REMOTE_MANAGER } from '../shared/agent-launch.js';
 import {
   initWorkspaceDashboard, renderWorkspaceDashboard, refreshWorkspaceDashboard, pulseWorkspaceMap,
+  releaseManagerChat,
 } from './dashboard.js';
 import {
   initHome, renderHome, refreshHome, pulseHomeMap, isHome, updatePeek, closePeek,
@@ -241,6 +243,7 @@ export function syncBusRoster() {
         name: t.name,
         type: t.type,
         status: TM.getStatus(t.id),
+        role: t.role || null, // a TermiAgent is a Claude Code session: the bus needs to know
       });
     }
   }
@@ -264,12 +267,17 @@ export function syncBusRoster() {
 // mailbox; parentheses are a syntax error in bash and a subexpression in
 // PowerShell; `<name>` is a redirect. Quote marks are the one safe emphasis.
 function connectPrompt(ws, self, peers) {
-  const others = peers.length
-    ? peers.map((p) => `${p.name} - ${p.type}`).join(', ')
+  // A Claude Code agent reaches only the other kinds of agent over the bus.
+  const claude = self.type === 'claude';
+  const reach = claude ? peers.filter((p) => p.type !== 'claude') : peers;
+  const others = reach.length
+    ? reach.map((p) => `${p.name} - ${p.type}`).join(', ')
     : 'none yet, you are the first';
   return [
     `You are agent "${self.name}" in the Termivin workspace "${ws.name}",`,
-    'which has a local message bus the agents here use to talk to each other.',
+    claude
+      ? 'which has a local message bus for talking with the agents here that are not Claude Code, such as Codex. Other Claude Code agents are not on it: use the SendMessage tool for them.'
+      : 'which has a local message bus the agents here use to talk to each other.',
     `Peers right now: ${others}.`,
     'Join it by running: termivin register --role "one line: what you are working on and which files you own".',
     "Then: 'termivin who' lists your teammates;",
@@ -342,6 +350,13 @@ export async function connectAgent(termId) {
   const found = S.findTerminal(termId);
   if (!found) return;
   const { ws, meta } = found;
+  if (!busMatters(ws, meta)) {
+    await uiAlert(
+      `The agent bus carries messages to and from Codex and other agents that are not Claude Code, and "${ws.name}" has none. ` +
+      'Claude Code agents talk to each other through Claude Code itself: give them a TermiAgent role (⋯ menu) and they can.',
+      { title: 'Nothing to connect to' });
+    return;
+  }
 
   const status = TM.getStatus(termId);
   if (status === 'approval') {
@@ -457,7 +472,7 @@ function openPaneMenu(termId, anchor) {
         }
       });
     }
-    if (isAgentType(meta.type)) {
+    if (isAgentType(meta.type)) { // bus mail: from the owner's phone, from Codex
       const on = AutoListen.isAutoListen(termId);
       const label = on
         ? '🎧  Auto-listen: ON — click to turn off'
@@ -503,6 +518,37 @@ function openPaneMenu(termId, anchor) {
 // applied when the terminal starts (its session name, role prompt, permission
 // rules — and Remote Control for a manager), so a running one is restarted,
 // keeping its conversation.
+// Remote Control for every agent of a workspace, or for its manager only. The
+// flag is added when an agent starts, so a running one keeps what it has until
+// its next start — nothing is restarted here: that would interrupt its work.
+async function setAgentRemote(wsId) {
+  const ws = S.getWorkspace(wsId);
+  if (!ws) return;
+  const toAll = remoteSetting(ws) !== REMOTE_ALL;
+  const stale = ws.terminals.filter((t) =>
+    t.role === 'worker' && !t.external && TM.isRunning(t.id) && !!t.agentRemote !== toAll);
+  const lines = toAll
+    ? [
+      `Every agent of "${ws.name}" starts with Remote Control. Each one is in the Claude app as "[${ws.name}] <terminal>", and you answer its permission questions there, in its own session.`,
+      'To be told when one is waiting: in Claude Code, /config → "Push when actions required".',
+    ]
+    : [
+      `Only the manager of "${ws.name}" keeps Remote Control. A worker's permission question goes to the manager, which asks you in its own conversation.`,
+    ];
+  if (stale.length) {
+    lines.push(`${stale.length} running worker${stale.length > 1 ? 's keep' : ' keeps'} the current setting until restarted (⋯ menu → Restart): ${stale.map((t) => t.name).join(', ')}.`);
+  }
+  const ok = await uiConfirm(lines.join('\n\n'), {
+    title: 'Remote Control',
+    okLabel: toAll ? 'Every agent' : 'Manager only',
+  });
+  if (!ok) return;
+  if (toAll) delete ws.agentRemote;
+  else ws.agentRemote = REMOTE_MANAGER;
+  S.scheduleSave();
+  renderAll();
+}
+
 async function changeRole(termId, role) {
   const found = S.findTerminal(termId);
   if (!found) return;
@@ -518,6 +564,7 @@ async function changeRole(termId, role) {
     }
   } else if (role === 'worker') {
     lines.push(`"${meta.name}" becomes a worker of "${ws.name}": it owns ${shortPath(meta.cwd)} and takes its tasks from the manager.`);
+    if (remoteSetting(ws) === REMOTE_ALL) lines.push(`It has Remote Control on too: its permission questions reach you in the Claude app, as "[${ws.name}] ${meta.name}".`);
     if (!current || current.id === termId) lines.push('This workspace has no other manager yet — give one terminal that role too.');
   } else {
     lines.push(`"${meta.name}" becomes a plain terminal again.`);
@@ -1078,6 +1125,10 @@ export function renderContent() {
   const tabwrap = $('#tabbar-wrap');
   const content = $('#content');
 
+  // The dashboard borrows the manager's pane for its chat panel; everywhere
+  // else the pane belongs to the canvas again.
+  if (isHome() || !ws || !ws.terminals.length || ws.view !== 'dashboard') releaseManagerChat();
+
   if (isHome()) {
     dash.classList.add('hidden');
     tabwrap.classList.add('hidden');
@@ -1633,6 +1684,11 @@ export function updatePanes() {
         }
       }
     }
+    // The 🔗 button joins the agent bus, which is for talking with Codex and
+    // other non-Claude agents: a Claude Code terminal in a workspace that has
+    // none talks through Claude Code's own messages and has nothing to join.
+    const connectBtn = rt.pane.querySelector('.pane-connect');
+    if (connectBtn) connectBtn.classList.toggle('hidden', !busMatters(ws, t));
     // Auto-listen indicator on the pane bar — a small 🎧 that follows the
     // name element. Purely visual; the toggle lives in the pane's ⋯ menu.
     if (nameEl) {
@@ -2528,7 +2584,8 @@ async function createFromModal() {
     role,
   });
   closeModal();
-  ws.view = 'canvas';
+  // a manager created from the dashboard stays there: its chat panel is the point
+  if (!(role === 'manager' && ws.view === 'dashboard')) ws.view = 'canvas';
   await TM.spawnTerminal(meta, { useRestore: false });
   if (role) WsSync.syncSoon(ws.id);
   renderAll();
@@ -2816,6 +2873,17 @@ export function setupChrome() {
     nudgeAgent,
     connectAgent,
     revealFolder,
+    setAgentRemote,
+    // the dashboard's "no manager yet" panel
+    makeManager: (termId) => changeRole(termId, 'manager'),
+    newManager: () => {
+      openModal();
+      const role = $('#nt-role');
+      if (!role.querySelector('option[value="manager"]').disabled) {
+        role.value = 'manager';
+        role.dispatchEvent(new Event('change'));
+      }
+    },
     // Wrapped action helpers so the dashboard can act on a terminal without
     // needing to reach into TM/state itself — same behaviour as the pane menu.
     stopTerm: async (termId) => {

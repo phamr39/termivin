@@ -330,7 +330,7 @@ export function updatePeek() {
 }
 
 export function pulseHomeMap(evt) {
-  if (!isHome() || !map || evt.type !== 'msg') return;
+  if (!isHome() || !map || (evt.type !== 'msg' && evt.type !== 'native') || !evt.to) return;
   if (!evt.fromSpace || !evt.toSpace) return;
   if (evt.fromSpace === evt.toSpace) return;
   const hubId = evt.topic && map.topicByName ? map.topicByName[evt.topic] : null;
