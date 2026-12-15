@@ -1,5 +1,14 @@
 # Agent Bus — design
 
+> **Since 0.7.1 the bus carries mail to and from agents that are not Claude
+> Code** — Codex, a custom agent CLI — and so Claude Code ↔ Codex. Two Claude
+> Code terminals talk with Claude Code's own cross-session messages
+> (`SendMessage`) instead, and the bus refuses a message from one to the other
+> (`409`, a broadcast or a topic skips them). The owner channel
+> (`termivin send owner`, the phone app) is unchanged. Where this document
+> shows two Claude Code agents on the bus, read one of them as Codex. See
+> [`TERMIAGENT.md`](TERMIAGENT.md).
+
 A local message bus that lets the AI agents running inside one Termivin
 workspace discover each other and talk directly, plus (later) a shared
 knowledge base.

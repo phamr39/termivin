@@ -33,10 +33,22 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // --- launch flags -------------------------------------------------------------
 
-check('session name joins workspace and terminal', L.sessionName('Ocean Park', 'TermiFast') === 'Ocean-Park-TermiFast', L.sessionName('Ocean Park', 'TermiFast'));
+check('session name leads with the workspace, so a workspace\'s agents sit together in a list',
+  L.sessionName('Ocean Park', 'TermiFast', 'worker') === '[Ocean Park] TermiFast', L.sessionName('Ocean Park', 'TermiFast', 'worker'));
+check('the manager is marked in its name', L.sessionName('Ocean Park', 'Boss', 'manager') === '[Ocean Park] Boss (manager)', L.sessionName('Ocean Park', 'Boss', 'manager'));
 check('session name keeps Vietnamese letters, drops what a shell would trip on',
-  L.sessionName('Lạc Quant', 'Thợ "API" $1') === 'Lạc-Quant-Thợ-API-1', L.sessionName('Lạc Quant', 'Thợ "API" $1'));
-check('session name is bounded', L.sessionName('w'.repeat(80), 't'.repeat(80)).length <= 60);
+  L.sessionName('Lạc Quant', 'Thợ "API" $1 [x] `y` %z% !', 'worker') === '[Lạc Quant] Thợ API 1 x y z', L.sessionName('Lạc Quant', 'Thợ "API" $1 [x] `y` %z% !', 'worker'));
+check('session name is bounded', L.sessionName('w'.repeat(80), 't'.repeat(80), 'manager').length <= 72);
+check('an empty name still gives an address', L.sessionName('', '  ', 'worker') === '[workspace] agent');
+const quotedName = L.sessionName('Ocean Park', 'Boss', 'manager');
+check('the name is one argument in every shell',
+  L.quoteArg(quotedName, 'powershell.exe') === "'[Ocean Park] Boss (manager)'" &&
+  L.quoteArg(quotedName, '/bin/zsh') === "'[Ocean Park] Boss (manager)'" &&
+  L.quoteArg(quotedName, 'cmd.exe') === '"[Ocean Park] Boss (manager)"');
+check('Remote Control: every agent unless the workspace says manager only',
+  L.hasRemoteControl('worker', {}) && L.hasRemoteControl('manager', {}) &&
+  !L.hasRemoteControl('worker', { agentRemote: 'manager' }) && L.hasRemoteControl('manager', { agentRemote: 'manager' }) &&
+  !L.hasRemoteControl(null, {}) && L.remoteSetting({}) === 'all' && L.remoteSetting({ agentRemote: 'manager' }) === 'manager' && L.remoteSetting({ agentRemote: 'bogus' }) === 'all');
 check('recognises a Claude Code command', L.isClaudeCommand('claude --model opus') && L.isClaudeCommand('  claude.exe') && L.isClaudeCommand('claude'));
 check('other commands are not Claude Code', !L.isClaudeCommand('codex') && !L.isClaudeCommand('npx claude') && !L.isClaudeCommand('') && !L.isClaudeCommand('claudex'));
 check('PowerShell quoting doubles a single quote', L.quoteArg("C:\\it's here\\kb", 'powershell.exe') === "'C:\\it''s here\\kb'");
@@ -50,11 +62,16 @@ const worker = L.withRoleFlags('claude --model opus --permission-mode auto', {
 check('a worker gets its name, role prompt, rules and the knowledge base',
   worker === "claude --model opus --permission-mode auto --add-dir 'C:\\repo\\.termivin\\kb' " +
     "--append-system-prompt-file 'C:\\data\\roles\\worker.md' --settings 'C:\\data\\claude-settings.json' --name 'Ocean-TermiFast'", worker);
-check('a worker never gets Remote Control', !/remote-control/.test(worker));
+check('a worker started without Remote Control has no such flag', !/remote-control/.test(worker));
+const phoneWorker = L.withRoleFlags('claude --continue', {
+  role: 'worker', name: '[Ocean Park] Api', roleFile: '/d/roles/worker.md', settingsFile: '/d/s.json', shell: '/bin/bash', remote: true,
+});
+check('a worker on the phone gets Remote Control under its session name',
+  phoneWorker.endsWith("--name '[Ocean Park] Api' --remote-control '[Ocean Park] Api'"), phoneWorker);
 const manager = L.withRoleFlags('claude --continue', {
   role: 'manager', name: 'Ocean-Boss', roleFile: '/d/roles/manager.md', settingsFile: '/d/s.json', addDirs: ['/d/kb'], shell: '/bin/bash',
 });
-check('a manager also gets Remote Control under its session name', manager.endsWith("--name 'Ocean-Boss' --remote-control 'Ocean-Boss'"), manager);
+check('a manager gets Remote Control under its session name, whatever is passed', manager.endsWith("--name 'Ocean-Boss' --remote-control 'Ocean-Boss'"), manager);
 check('the variadic --add-dir is closed by another flag before the name', /--add-dir '\/d\/kb' --append-system-prompt-file/.test(manager), manager);
 check('no role → command untouched', L.withRoleFlags('claude --model opus', { role: null, name: 'x' }) === 'claude --model opus');
 check('not Claude Code → command untouched', L.withRoleFlags('codex', { role: 'worker', name: 'x', roleFile: '/r' }) === 'codex');
@@ -73,12 +90,28 @@ check('the commands that carry the owner\'s decision always ask',
 check('nothing that asks is also allowed', !ask.some((r) => allow.includes(r)));
 check('updating the app is not pre-approved', !allow.some((r) => /update|termivin \*/.test(r)), allow);
 check('"termivin spawn *" does not cover spawn-extra', !allow.some((r) => /spawn-extra/.test(r)) && !'termivin spawn-extra --cwd x'.startsWith('termivin spawn '));
+check('the bus commands are allowed too: Claude Code agents need them for Codex',
+  ['who', 'send', 'recv', 'register'].every((c) => allow.includes(`Bash(termivin ${c} *)`) && allow.includes(`PowerShell(termivin ${c} *)`)), allow);
+check('stopping and restarting a worker need no prompt', ['stop', 'restart'].every((c) => allow.includes(`Bash(termivin ${c} *)`) && allow.includes(`PowerShell(termivin ${c} *)`)), allow);
+check('removing a worker always asks the owner', ask.includes('Bash(termivin remove *)') && ask.includes('PowerShell(termivin remove *)') && !allow.some((r) => /termivin remove/.test(r)), ask);
+const hookRule = settings.hooks && settings.hooks.PostToolUse && settings.hooks.PostToolUse[0];
+check('a hook reports cross-session messages to the app', !!hookRule && hookRule.matcher === 'SendMessage' && hookRule.hooks[0].type === 'command' && hookRule.hooks[0].command === 'termivin hook', settings.hooks);
+check('the hook command itself needs no prompt', allow.includes('Bash(termivin hook)') && allow.includes('PowerShell(termivin hook)'));
+const nativeOnly = /SendMessage\s+is\s+the\s+only\s+channel/;
+const busRefuses = /refuses\s+a\s+message\s+from\s+one\s+Claude\s+Code\s+terminal\s+to\s+another/;
+check('both roles: Claude Code agents talk through SendMessage only', nativeOnly.test(templates.MANAGER_ROLE) && nativeOnly.test(templates.WORKER_ROLE) && busRefuses.test(templates.MANAGER_ROLE) && busRefuses.test(templates.WORKER_ROLE));
+check('both roles: the bus is how to reach Codex', [templates.MANAGER_ROLE, templates.WORKER_ROLE].every((p) => /Codex/.test(p) && /termivin send <name>/.test(p) && /termivin recv/.test(p)));
+check('the manager role covers stop, restart and remove', /termivin stop <worker>/.test(templates.MANAGER_ROLE) && /termivin restart <worker>/.test(templates.MANAGER_ROLE) && /termivin remove <worker>/.test(templates.MANAGER_ROLE));
+check('the manager role says earlier workers are its own too', /before you became the manager/.test(templates.MANAGER_ROLE));
+check('workers may ask each other directly', /colleagues/.test(templates.WORKER_ROLE) && /whichever session holds that role now/.test(templates.WORKER_ROLE));
 const wf = templates.workspaceFiles();
 check('a linked folder gets roles, rules and a knowledge base skeleton',
   ['README.md', 'roles/manager.md', 'roles/worker.md', 'claude-settings.json', 'kb/INDEX.md', 'kb/board.md', 'kb/decisions.md', 'kb/handoff.md']
     .every((k) => typeof wf[k] === 'string' && wf[k].length > 20), Object.keys(wf));
 check('the worker role says what counts as an approval', /Owner approval via Termivin/.test(templates.WORKER_ROLE));
 check('the manager role forbids approving on its own', /cannot approve anything yourself/.test(templates.MANAGER_ROLE));
+check('the manager role says who answers a worker on the phone', /Every agent has Remote Control/.test(templates.MANAGER_ROLE) && /Manager only/.test(templates.MANAGER_ROLE) && /owner would be asked twice/.test(templates.MANAGER_ROLE));
+check('the worker role says its questions reach the owner', /reaches the owner anyway/.test(templates.WORKER_ROLE));
 
 // --- the manager's commands, over the bus ----------------------------------------
 
@@ -102,6 +135,9 @@ const state = {
   workspaces: [
     {
       id: 'ws1', name: 'Ocean Park', root: null,
+      // Remote Control for the manager only: a worker's question is carried
+      // by the manager. The default (every agent) is tested further down.
+      agentRemote: 'manager',
       terminals: [
         { id: 't1', name: 'Boss', type: 'claude', role: 'manager', cwd: repoA, claudeSessionId: 'sid-1', external: null },
         { id: 't2', name: 'Api', type: 'claude', role: 'worker', cwd: repoB, external: null },
@@ -144,18 +180,40 @@ const invokeRenderer = async (op, args) => {
     startPty(args.termId);
     return { running: true };
   }
+  if (op === 'term.stop') {
+    hub.stop(args.termId, { silent: true });
+    ptys.delete(args.termId);
+    return {};
+  }
+  if (op === 'term.restart') {
+    hub.stop(args.termId, { silent: true });
+    startPty(args.termId);
+    return { command: 'claude --resume x' };
+  }
+  if (op === 'term.remove') {
+    hub.stop(args.termId, { silent: true });
+    ptys.delete(args.termId);
+    for (const ws of state.workspaces) ws.terminals = ws.terminals.filter((t) => t.id !== args.termId);
+    ta.setState(state);
+    syncRoster();
+    return { removed: true };
+  }
   throw new Error('unknown_op');
 };
 
 function syncRoster() {
   bus.setRoster(state.workspaces.flatMap((ws) => ws.terminals.map((t) => (
-    { termId: t.id, spaceId: ws.id, spaceName: ws.name, name: t.name, type: t.type, status: 'idle' }))));
+    { termId: t.id, spaceId: ws.id, spaceName: ws.name, name: t.name, type: t.type, status: 'idle', role: t.role || null }))));
 }
 
 bus.start(userData, () => {});
 await sleep(200);
 const { url } = bus.info();
-ta = createTermiAgent({ userData, hub, ptys, invokeRenderer, wsFiles, isAgentAlive: async () => alive, startGraceMs: 0 });
+const native = []; // cross-session messages reported by the agents' hooks
+ta = createTermiAgent({
+  userData, hub, ptys, invokeRenderer, wsFiles, isAgentAlive: async () => alive, startGraceMs: 0, phoneGraceMs: 1500,
+  onNativeMessage: (m) => { native.push(m); bus.recordNative(m); },
+});
 await ta.ready;
 ta.setState(state);
 bus.setExtension((req) => ta.handle(req));
@@ -182,8 +240,8 @@ check('default role files and rules are written to the app data',
 // who am I
 let r = await call('t1', 'GET', '/context');
 check('manager context: role, session name, workers of its own workspace only',
-  r.status === 200 && r.json.me.role === 'manager' && r.json.me.session === 'Ocean-Park-Boss' &&
-  r.json.workers.length === 1 && r.json.workers[0].session === 'Ocean-Park-Api' && r.json.workers[0].status === 'saved', r.json);
+  r.status === 200 && r.json.me.role === 'manager' && r.json.me.session === '[Ocean Park] Boss (manager)' &&
+  r.json.workers.length === 1 && r.json.workers[0].session === '[Ocean Park] Api' && r.json.workers[0].status === 'saved', r.json);
 check('manager context: spawn allowance', r.json.spawn.opened === 0 && r.json.spawn.free === FREE_SPAWNS, r.json.spawn);
 const kb = r.json.kb;
 check('an unlinked workspace keeps its knowledge base in the app data',
@@ -192,7 +250,7 @@ check('an unlinked workspace keeps its knowledge base in the app data',
 startPty('t2');
 r = await call('t2', 'GET', '/context');
 check('worker context names its manager and has no spawn allowance',
-  r.json.me.role === 'worker' && r.json.manager.session === 'Ocean-Park-Boss' && r.json.spawn === null, r.json);
+  r.json.me.role === 'worker' && r.json.manager.session === '[Ocean Park] Boss (manager)' && r.json.spawn === null, r.json);
 r = await call('t3', 'GET', '/workers');
 check('any terminal of the workspace can list the workers', r.status === 200 && r.json.workers.length === 1 && r.json.manager.name === 'Boss', r.json);
 
@@ -259,7 +317,7 @@ r = await call('t1', 'POST', '/wake', { worker: 'nobody' });
 check('wake: unknown worker', r.status === 404, r);
 r = await call('t1', 'POST', '/wake', { worker: 'Lonely' });
 check('wake: a worker of another workspace is out of reach', r.status === 404, r);
-r = await call('t1', 'POST', '/wake', { worker: 'Ocean-Park-Api' });
+r = await call('t1', 'POST', '/wake', { worker: '[Ocean Park] Api' });
 check('wake: a running worker (by session name) is left alone', r.status === 200 && r.json.woke === false, r.json);
 hub.stop('t2', { silent: true });
 ptys.delete('t2');
@@ -283,7 +341,7 @@ const menu = [
 hub.data('t2', menu);
 await sleep(1100);
 check('the manager is told once that a worker waits',
-  /^Notice from the Termivin app: worker Ocean-Park-Api is waiting for an approval\. Run termivin approvals to see the question\.\r$/.test(typed('t1')), typed('t1'));
+  /^Notice from the Termivin app: worker \[Ocean Park\] Api is waiting for an approval\. Run termivin approvals to see the question\.\r$/.test(typed('t1')), typed('t1'));
 check('the notice has nothing a shell would act on', !/[`$;&|<>"']/.test(typed('t1')));
 r = await call('t1', 'GET', '/approvals');
 const a = r.json.approvals[0];
@@ -332,6 +390,78 @@ hub.exit('t2', 0);
 r = await call('t1', 'POST', '/allow', { worker: 'Api', text: 'x' });
 check('allow to a stopped worker is refused', r.status === 409 && /wake/.test(r.json.error), r);
 
+// --- Remote Control for every agent: the owner answers on the phone -------------------
+
+const wsOne = state.workspaces[0];
+const apiT = wsOne.terminals.find((t) => t.id === 't2');
+startPty('t2'); // the worker runs again
+idle('t2');
+r = await call('t1', 'GET', '/context');
+check('manager only: the context says so, and the worker is not on the phone',
+  r.json.workspace.remote === 'manager' && r.json.me.remote === true && r.json.workers.find((w) => w.name === 'Api').remote === false, r.json);
+delete wsOne.agentRemote; // the default: every agent
+ta.setState(state);
+r = await call('t1', 'GET', '/context');
+check('every agent: the context says so, and the worker is on the phone',
+  r.json.workspace.remote === 'all' && r.json.workers.find((w) => w.name === 'Api').remote === true, r.json);
+r = await call('t1', 'GET', '/workers');
+check('termivin workers carries the setting too', r.json.remote === 'all' && r.json.workers.find((w) => w.name === 'Api').remote === true, r.json);
+
+const question = (cmd, ask = 'Do you want to proceed?') => '\x1b[2J\x1b[H' + [
+  '╭──────────────────────────────╮',
+  '│ Bash command                 │',
+  `│   ${cmd.padEnd(27)}│`,
+  `│ ${ask.padEnd(29)}│`,
+  '│ ❯ 1. Yes                     │',
+  '│   2. No                      │',
+  '╰──────────────────────────────╯',
+].join('\r\n') + '\r\n';
+idle('t1');
+await sleep(300);
+writes.length = 0;
+hub.data('t2', question('npm run build'));
+await sleep(1100);
+check('a worker on the phone: its question is not carried to the manager', typed('t1') === '', typed('t1'));
+r = await call('t1', 'GET', '/approvals');
+check('…but termivin approvals still lists it', r.json.approvals.length === 1 && r.json.approvals[0].worker === 'Api', r.json);
+r = await call('t1', 'GET', '/workers');
+check('…and the worker shows as waiting, on the phone', (() => { const w = r.json.workers.find((x) => x.name === 'Api'); return w.waiting !== null && w.remote === true; })(), r.json);
+await sleep(1900);
+check('a question still open after the grace time reaches the manager after all',
+  /^Notice from the Termivin app: worker \[Ocean Park\] Api has been waiting for an approval for 1 minute\. The owner can answer it in the Claude app, in that session\. Run termivin approvals to see the question\.\r$/.test(typed('t1')), typed('t1'));
+check('the late notice has nothing a shell would act on', !/[`$;&|<>"']/.test(typed('t1')));
+await sleep(1800);
+check('…once', (typed('t1').match(/Notice from/g) || []).length === 1, typed('t1'));
+
+writes.length = 0;
+hub.data('t2', question('npm test'));
+await sleep(1100);
+hub.data('t2', '\x1b[2J\x1b[Hrunning the tests\r\n'); // the owner answered on the phone
+await sleep(2400);
+check('a question the owner answered in time never reaches the manager', typed('t1') === '', typed('t1'));
+
+writes.length = 0;
+hub.data('t2', question('C:\\new\\repo', 'Do you trust this folder?'));
+await sleep(1100);
+check('the "trust this folder" question is carried at once: it comes before Remote Control',
+  /^Notice from the Termivin app: worker \[Ocean Park\] Api is waiting for an approval\. Run termivin approvals/.test(typed('t1')), typed('t1'));
+
+// what the agent was started with counts while it runs, not the setting
+writes.length = 0;
+apiT.agentRemote = false; // started before the owner switched to "every agent"
+ta.setState(state);
+hub.data('t2', question('npm run lint'));
+await sleep(1100);
+check('a worker started without Remote Control is still carried by the manager',
+  /is waiting for an approval\. Run termivin approvals/.test(typed('t1')), typed('t1'));
+r = await call('t1', 'GET', '/workers');
+check('…and is shown as not on the phone', r.json.workers.find((w) => w.name === 'Api').remote === false, r.json);
+delete apiT.agentRemote;
+wsOne.agentRemote = 'manager';
+ta.setState(state);
+hub.exit('t2', 0); // as the sections below expect it: stopped
+writes.length = 0;
+
 // --- launch info: where a role's files come from -----------------------------------
 
 let info = ta.launchInfo({ spaceId: 'ws1', role: 'worker' });
@@ -357,6 +487,124 @@ check('a workspace main has not saved yet still gets its files',
   ta.launchInfo({ spaceId: 'ws-new', role: 'worker', root: null }).kbDir === path.join(userData, 'termiagent', 'kb', 'ws-new'));
 check('the context reports the folder\'s knowledge base', (await call('t1', 'GET', '/context')).json.kb === path.join(repoA, '.termivin', 'kb'));
 
+// --- the manager's authority over the workers --------------------------------------
+
+const ws1 = state.workspaces[0];
+const lastOp = () => rendererCalls.at(-1);
+if (!hub.get('t2') || !hub.get('t2').running) startPty('t2');
+r = await call('t1', 'POST', '/stop', { worker: 'Api' });
+check('the manager can stop a worker', r.status === 200 && r.json.stopped === true && lastOp()[0] === 'term.stop' && lastOp()[1].termId === 't2', r);
+r = await call('t1', 'POST', '/stop', { worker: 'Api' });
+check('stopping a worker that is not running changes nothing', r.status === 200 && r.json.stopped === false && lastOp()[0] === 'term.stop', r);
+r = await call('t1', 'POST', '/restart', { worker: 'Api' });
+check('restarting a stopped worker starts it', r.status === 200 && r.json.restarted === true && lastOp()[0] === 'term.restore', [r, lastOp()]);
+r = await call('t1', 'POST', '/restart', { worker: '[Ocean Park] Api' });
+check('restarting a running worker restarts it in place (by session name too)', r.status === 200 && lastOp()[0] === 'term.restart' && lastOp()[1].termId === 't2', [r, lastOp()]);
+r = await call('t2', 'POST', '/stop', { worker: 'Api' });
+check('a worker cannot stop a worker', r.status === 403, r);
+r = await call('t3', 'POST', '/restart', { worker: 'Api' });
+check('a plain terminal cannot restart a worker', r.status === 403, r);
+r = await call('t1', 'POST', '/stop', { worker: 'Lonely' });
+check('a manager has no say over another workspace\'s workers', r.status === 404, r);
+r = await call('t1', 'POST', '/remove', { worker: 'Boss' });
+check('the manager itself is not a worker to remove', r.status === 404, r);
+r = await call('t1', 'POST', '/remove', { worker: 'Scratch' });
+check('a terminal without a role is not the manager\'s to remove', r.status === 404, r);
+
+// a manager appointed later has the same authority over the workers that were there
+const boss = ws1.terminals.find((t) => t.id === 't1');
+const before = ws1.terminals.filter((t) => t.role === 'worker').map((t) => t.name);
+const opened = ws1.terminals.find((t) => t.role === 'worker' && t.spawnedBy === 't1');
+boss.role = null;
+ws1.terminals.push({ id: 'm2', name: 'Chief', type: 'claude', role: 'manager', cwd: repoA, claudeSessionId: 'sid-m2', external: null });
+ta.setState(state);
+syncRoster();
+startPty('m2');
+idle('m2');
+r = await call('m2', 'GET', '/workers');
+check('a manager appointed later sees every worker that was there before it',
+  r.status === 200 && r.json.manager.name === 'Chief' && before.length >= 2 && before.every((n) => r.json.workers.some((w) => w.name === n)), [before, r.json]);
+r = await call('m2', 'POST', '/stop', { worker: 'Api' });
+check('…and manages them', r.status === 200 && r.json.stopped === true, r);
+r = await call('m2', 'POST', '/wake', { worker: opened.name });
+check('…including the ones the previous manager opened', !!opened && r.status === 200, [opened, r]);
+r = await call('m2', 'GET', '/context');
+check('the new manager starts its own count of new workers', r.status === 200 && r.json.spawn.opened === 0 && r.json.spawn.free === FREE_SPAWNS, r.json.spawn);
+r = await call('t1', 'POST', '/stop', { worker: opened.name });
+check('the former manager has no authority any more', r.status === 403, r);
+r = await call('t2', 'GET', '/context');
+check('workers are told who the manager is now', r.status === 200 && r.json.manager.name === 'Chief' && r.json.manager.session === '[Ocean Park] Chief (manager)', r.json.manager);
+ws1.terminals = ws1.terminals.filter((t) => t.id !== 'm2');
+boss.role = 'manager';
+hub.stop('m2', { silent: true });
+ptys.delete('m2');
+ta.setState(state);
+syncRoster();
+
+// removing a worker (the CLI command sits behind an "ask" rule: the owner said yes)
+const victim = ws1.terminals.filter((t) => t.role === 'worker' && t.id !== 't2' && t.id !== 'n4' && t.name !== 'svc-one').at(-1);
+r = await call('t2', 'POST', '/remove', { worker: victim.name });
+check('a worker cannot remove a worker', r.status === 403, r);
+r = await call('t1', 'POST', '/remove', { worker: victim.name });
+check('the manager removes a worker', r.status === 200 && r.json.removed.name === victim.name && lastOp()[0] === 'term.remove' && lastOp()[1].termId === victim.id, r);
+r = await call('t1', 'GET', '/workers');
+check('the removed worker is gone from the workspace', !r.json.workers.some((w) => w.name === victim.name) && r.json.workers.some((w) => w.name === 'Api'), r.json.workers.map((w) => w.name));
+check('its folder is untouched', fs.existsSync(victim.cwd));
+
+// --- agents talk through Claude Code, not the bus -----------------------------------
+
+r = await call('t2', 'POST', '/native-msg', { to: '[Ocean Park] Boss (manager)', summary: 'Done: the endpoint is live' });
+check('a worker\'s hook reports its message to the manager', r.status === 200 && r.json.known === true && native.at(-1).from === 't2' && native.at(-1).to === 't1', [r, native.at(-1)]);
+let st = bus.stats();
+check('it is in the activity the dashboard reads',
+  st.recent.at(-1).kind === 'native' && st.recent.at(-1).fromName === 'Api' && st.recent.at(-1).toName === 'Boss' && /endpoint is live/.test(st.recent.at(-1).subject), st.recent.at(-1));
+check('and counts as traffic between the two', st.links.some((l) => l.from === 't2' && l.to === 't1' && l.count >= 1), st.links);
+r = await call('t2', 'POST', '/native-msg', { to: '[ocean park] svc-one', summary: 'which port?' });
+check('worker to worker is reported the same way', r.status === 200 && r.json.known === true && ws1.terminals.find((t) => t.id === native.at(-1).to).name === 'svc-one', [r, native.at(-1)]);
+r = await call('t1', 'POST', '/native-msg', { to: 'Some-Other-Session', summary: 'hello' });
+st = bus.stats();
+check('a message to a session outside Termivin is listed, without a line on the map',
+  r.status === 200 && r.json.known === false && st.recent.at(-1).to === null && st.recent.at(-1).toName === 'Some-Other-Session', st.recent.at(-1));
+r = await call('t3', 'POST', '/native-msg', { to: '[Ocean Park] Boss (manager)', summary: 'x' });
+check('a terminal without a role reports nothing', r.status === 403, r);
+r = await call('t2', 'POST', '/native-msg', {});
+check('a report without a recipient is refused', r.status === 400, r);
+
+// The bus is for Codex and other agents, and for Claude Code talking with them.
+ws1.terminals.push({ id: 'p2', name: 'Codex', type: 'codex', role: null, cwd: repoA, external: null });
+ta.setState(state);
+syncRoster();
+const pending = (id) => bus.pendingCount(id);
+r = await call('t2', 'POST', '/publish', { to: 'Boss', body: 'hi' });
+check('bus mail from one Claude Code terminal to another is refused, with where to go', r.status === 409 && /SendMessage/.test(r.json.error) && /Boss/.test(r.json.error), r);
+check('…and nothing is queued', pending('t1') === 0, pending('t1'));
+r = await call('t1', 'POST', '/publish', { to: 'Api', body: 'task' });
+check('the same in the other direction (manager to worker)', r.status === 409 && pending('t2') === 0, r);
+r = await call('t2', 'POST', '/publish', { to: 'Codex', body: 'what does the parser return?', kind: 'ask' });
+check('Claude Code to Codex goes over the bus', r.status === 200 && pending('p2') === 1, [r, pending('p2')]);
+r = await call('p2', 'POST', '/publish', { to: 'Api', body: 'a list of tokens' });
+check('Codex to Claude Code goes over the bus', r.status === 200 && pending('t2') === 1, [r, pending('t2')]);
+r = await call('t2', 'GET', '/recv?wait=0');
+check('a Claude Code TermiAgent reads its bus mail', r.status === 200 && r.json.messages.length === 1 && /list of tokens/.test(r.json.messages[0].body), r);
+r = await call('t2', 'POST', '/register', { role: 'backend' });
+check('…and may register on the bus', r.status === 200, r);
+r = await call('p2', 'POST', '/publish', { to: 'Boss', body: 'done' });
+check('Codex reaches the manager', r.status === 200 && pending('t1') === 1, [r, pending('t1')]);
+const p2Before = pending('p2');
+const t3Before = pending('t3');
+const t1Before = pending('t1');
+r = await call('t2', 'POST', '/publish', { to: '@all', body: 'anyone not Claude?' });
+check('a broadcast from Claude Code reaches the other kinds of terminal and skips Claude Code',
+  r.status === 200 && pending('p2') === p2Before + 1 && pending('t3') === t3Before + 1 && pending('t1') === t1Before, [r, pending('p2'), pending('t3'), pending('t1')]);
+const t2Before = pending('t2');
+r = await call('p2', 'POST', '/publish', { to: '@all', body: 'codex to everyone' });
+check('a broadcast from Codex reaches Claude Code too', r.status === 200 && pending('t1') === t1Before + 1 && pending('t2') === t2Before + 1, [r, pending('t1'), pending('t2')]);
+ws1.terminals = ws1.terminals.filter((t) => t.id !== 'p2');
+ta.setState(state);
+syncRoster();
+r = await call('t1', 'POST', '/publish', { to: '@all', body: 'only claude left' });
+check('a Claude Code broadcast with only shells and Claude Code around reaches the shells', r.status === 200 && pending('t3') === t3Before + 3, [r, pending('t3')]);
+
 // --- the CLI the agents run -----------------------------------------------------------
 
 const cli = (agent, args) => new Promise((resolve) => {
@@ -369,9 +617,10 @@ const cli = (agent, args) => new Promise((resolve) => {
 let c = await cli('t1', ['context']);
 check('termivin context (manager) says who it is and lists the workers by session name',
   c.code === 0 && /You are the manager "Boss" of the Termivin workspace "Ocean Park"/.test(c.out) &&
-  /Your session name: Ocean-Park-Boss/.test(c.out) && /Ocean-Park-svc-one/.test(c.out) && /Knowledge base: /.test(c.out), c);
+  /Your session name: \[Ocean Park\] Boss \(manager\)/.test(c.out) && /\[Ocean Park\] svc-one/.test(c.out) && /Knowledge base: /.test(c.out), c);
+check('…and says who answers a worker\'s question', /Remote Control: manager only\. A worker's permission question comes to you/.test(c.out), c.out);
 c = await cli('n4', ['context']);
-check('termivin context (worker) names the manager to report to', c.code === 0 && /You are the worker/.test(c.out) && /manager's session name: Ocean-Park-Boss/.test(c.out), c);
+check('termivin context (worker) names the manager to report to', c.code === 0 && /You are the worker/.test(c.out) && /manager's session name: \[Ocean Park\] Boss \(manager\)/.test(c.out), c);
 c = await cli('t3', ['context']);
 check('termivin context in a plain terminal says it has no role', c.code === 0 && /no TermiAgent role/.test(c.out), c);
 c = await cli('t1', ['workers']);
@@ -389,6 +638,44 @@ c = await cli('t1', ['approve', 'Api']);
 check('termivin approve without an option prints its usage', c.code === 1 && /Usage: termivin approve/.test(c.err), c);
 c = await cli('t1', ['--help']);
 check('termivin --help lists the TermiAgent commands', /spawn-extra/.test(c.out) && /approvals/.test(c.out), c.out.slice(0, 200));
+
+c = await cli('t1', ['stop']);
+check('termivin stop without a worker prints its usage', c.code === 1 && /Usage: termivin stop <worker>/.test(c.err), c);
+if (!hub.get('t2') || !hub.get('t2').running) startPty('t2');
+c = await cli('t1', ['stop', 'Api']);
+check('termivin stop says the conversation is kept', c.code === 0 && /Stopped \[Ocean Park\] Api/.test(c.out) && /termivin wake Api/.test(c.out), c);
+c = await cli('t1', ['restart', 'Api']);
+check('termivin restart', c.code === 0 && /Restarting \[Ocean Park\] Api/.test(c.out), c);
+c = await cli('t2', ['remove', 'Api']);
+check('termivin remove from a worker fails with the reason', c.code !== 0 && /only the workspace manager/.test(c.err + c.out), c);
+c = await cli('t1', ['--help']);
+check('termivin --help lists stop, restart and remove', /stop <worker>/.test(c.out) && /restart <worker>/.test(c.out) && /remove <worker>/.test(c.out), c.out.slice(0, 200));
+
+// the PostToolUse hook: JSON on stdin, silent, never fails
+const cliIn = (agent, args, input, env = null) => new Promise((resolve) => {
+  const p = execFile(process.execPath, [CLI, ...args], {
+    env: env || { ...process.env, TERMIVIN_URL: url, TERMIVIN_TOKEN: bus.agentToken(agent), TERMIVIN_AGENT: agent },
+    cwd: repoA,
+  }, (err, stdout, stderr) => resolve({ code: err ? err.code : 0, out: String(stdout), err: String(stderr) }));
+  p.stdin.end(input);
+});
+let seen = native.length;
+c = await cliIn('t2', ['hook'], JSON.stringify({
+  hook_event_name: 'PostToolUse', tool_name: 'SendMessage', session_id: 's', cwd: repoB,
+  tool_input: { to: '[Ocean Park] Boss (manager)', message: '\nReport: tests are green\nsecond line with details' },
+}));
+check('termivin hook reports a SendMessage call and prints nothing',
+  c.code === 0 && c.out === '' && c.err === '' && native.length === seen + 1 && native.at(-1).from === 't2' && native.at(-1).to === 't1', [c, native.at(-1)]);
+check('…with the first line as the summary', native.at(-1).subject === 'Report: tests are green', native.at(-1));
+seen = native.length;
+c = await cliIn('t2', ['hook'], JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'ls' } }));
+check('termivin hook ignores other tools', c.code === 0 && c.out === '' && native.length === seen, c);
+c = await cliIn('t2', ['hook'], 'this is not json');
+check('termivin hook swallows garbage', c.code === 0 && c.out === '' && c.err === '' && native.length === seen, c);
+const bare = { ...process.env };
+for (const k of Object.keys(bare)) if (/^TERMIVIN_/.test(k)) delete bare[k];
+c = await cliIn('t2', ['hook'], JSON.stringify({ tool_name: 'SendMessage', tool_input: { to: 'x', message: 'y' } }), bare);
+check('termivin hook outside Termivin is silent and succeeds', c.code === 0 && c.out === '' && c.err === '', c);
 
 ta.stop();
 bus.stop();

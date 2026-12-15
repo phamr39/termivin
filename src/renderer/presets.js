@@ -59,6 +59,18 @@ export function isAgentType(type) {
   return AGENT_TYPES.includes(type);
 }
 
+// The agent bus carries messages to and from agents that are not Claude Code
+// (Codex, a custom agent CLI). Claude Code agents talk to each other with
+// Claude Code's own messages, so for a Claude Code terminal the bus only
+// matters when its workspace has another kind of agent to talk to.
+export function busMatters(ws, t) {
+  // a TermiAgent role is only ever given to a Claude Code terminal
+  const claude = (x) => x.type === 'claude' || !!x.role;
+  if (!t || t.external) return false;
+  if (!claude(t)) return isAgentType(t.type);
+  return !!ws && ws.terminals.some((x) => !x.external && !claude(x) && isAgentType(x.type));
+}
+
 export function typeInfo(type) {
   if (type === 'external') {
     return { label: 'External window', command: '', restoreCommand: '', color: '#e8a13c', icon: '⧉' };

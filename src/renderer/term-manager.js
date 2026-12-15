@@ -6,7 +6,7 @@
 import { defaultShell, detectApproval, approvalKeys, typeInfo, isAgentType } from './presets.js';
 import { findTerminal, scheduleSave, getState } from './state.js';
 import { themeInfo } from './themes.js';
-import { isClaudeCommand, sessionName, withRoleFlags } from '../shared/agent-launch.js';
+import { isClaudeCommand, sessionName, withRoleFlags, hasRemoteControl } from '../shared/agent-launch.js';
 
 const runtimes = new Map(); // termId -> rt
 const listeners = new Set(); // status-change subscribers
@@ -337,8 +337,10 @@ export async function spawnTerminal(meta, { useRestore = false, replay = useRest
 
   // A TermiAgent (manager or worker) is Claude Code plus its role's launch
   // flags: session name, role prompt, permission rules, the knowledge base —
-  // and Remote Control for a manager. Added here, at every start, so a rename
-  // or a newly linked workspace folder applies without editing the command.
+  // and Remote Control, for the manager always and for workers unless the
+  // workspace says "manager only". Added here, at every start, so a rename, a
+  // changed setting or a newly linked workspace folder applies without editing
+  // the command.
   if (meta.role && isClaudeCommand(command) && window.termivin.agentLaunchInfo) {
     const home = findTerminal(meta.id);
     // main falls back to the home folder when cwd is missing — fine for a
@@ -359,7 +361,10 @@ export async function spawnTerminal(meta, { useRestore = false, replay = useRest
     if (info) {
       // The name this session answers to until it restarts — a later rename of
       // the terminal or the workspace does not reach a running Claude Code.
-      meta.agentSession = sessionName(home.ws.name, meta.name);
+      meta.agentSession = sessionName(home.ws.name, meta.name, meta.role);
+      // …and whether this run is on the owner's phone: the app stops carrying
+      // a worker's permission questions to the manager when it is.
+      meta.agentRemote = hasRemoteControl(meta.role, home.ws);
       scheduleSave();
       command = withRoleFlags(command, {
         role: meta.role,
@@ -368,6 +373,7 @@ export async function spawnTerminal(meta, { useRestore = false, replay = useRest
         settingsFile: info.settingsFile,
         addDirs: info.addDirs,
         shell,
+        remote: meta.agentRemote,
       });
     }
   }

@@ -8,7 +8,8 @@
 import * as S from './state.js';
 import * as TM from './term-manager.js';
 import * as Sleep from './sleep.js';
-import { typeInfo, isAgentType } from './presets.js';
+import { typeInfo, isAgentType, busMatters } from './presets.js';
+import { remoteSetting, REMOTE_ALL } from '../shared/agent-launch.js';
 import { BusMap } from './busmap.js';
 import {
   getBusStats, getProcStats, getTokens,
@@ -30,6 +31,14 @@ let filterStatus = 'all';
 let rowMenuTermId = null;
 let rowMenuOutside = null;
 
+// The manager chat: the dashboard borrows the manager's live pane (the same
+// way the peek overlay does) so the one agent you talk to sits next to the map.
+// dockedId is the terminal whose pane is in the panel right now; chatManagerId
+// is the manager the panel was drawn for (null: the workspace has none).
+let dockedId = null;
+let chatManagerId = null;
+let lastStats = null; // the bus stats of the last refresh, to redraw the map while its width changes
+
 export function initWorkspaceDashboard(uiHooks) {
   hooks = uiHooks;
 }
@@ -47,19 +56,43 @@ export function renderWorkspaceDashboard() {
   const ws = S.activeWorkspace();
   if (!ws || ws.view !== 'dashboard') return;
 
+  // The borrowed pane must be out of the tree before it is rebuilt. Typing is
+  // not interrupted: if the pane had the keyboard, it gets it back below.
+  const typing = dockedId && paneHasFocus(dockedId);
+  const firstDock = !dockedId;
+  releaseManagerChat();
+
   dash.innerHTML = `
     <div class="wsdash">
+     <div class="wsdash-main" id="wsdash-main">
+      <section class="wsdash-chat" id="wsdash-chat">
+        <div class="wsdash-chat-bar">
+          <span class="dot" id="wsdash-chat-dot"></span>
+          <span class="wsdash-chat-title" id="wsdash-chat-title"></span>
+          <span class="role-tag role-manager" id="wsdash-chat-tag">manager</span>
+          <span class="wsdash-chat-sub" id="wsdash-chat-sub"></span>
+          <span class="pane-spacer"></span>
+          <button class="btn btn-ghost btn-sm" id="wsdash-chat-remote"></button>
+          <button class="pane-btn" id="wsdash-chat-open" title="Open this terminal in the canvas">⤢</button>
+          <button class="pane-btn" id="wsdash-chat-fold"></button>
+        </div>
+        <div class="wsdash-chat-body" id="wsdash-chat-body"></div>
+      </section>
+      <div class="wsdash-split" id="wsdash-split" role="separator" aria-orientation="vertical"
+           aria-label="Width of the chat and the map" tabindex="0"
+           title="Drag to resize · double-click for half and half"></div>
       <div class="wsdash-map">
         <div class="wsdash-map-canvas" id="wsmap-canvas"></div>
         <div class="wsdash-legend">
           <span class="lg"><span class="dot st-working"></span>working</span>
           <span class="lg"><span class="dot st-idle"></span>idle</span>
           <span class="lg"><span class="dot st-approval"></span>approval</span>
-          <span class="lg"><span class="lg-trace"></span>bus traffic</span>
+          <span class="lg"><span class="lg-trace"></span>messages</span>
           <span class="lg"><span class="lg-listen"></span>listens to topic</span>
         </div>
         <div class="wsdash-map-empty hidden" id="wsmap-empty"></div>
       </div>
+     </div>
       <aside class="wsdash-side">
         <section class="side-card">
           <div class="side-title">Terminals
@@ -105,7 +138,7 @@ export function renderWorkspaceDashboard() {
           <div class="side-tokens" id="wsdash-tokens"></div>
         </section>
         <section class="side-card side-card-feed">
-          <div class="side-title">Bus activity</div>
+          <div class="side-title">Agent messages</div>
           <div class="side-feed" id="wsdash-feed"></div>
         </section>
       </aside>
@@ -149,7 +182,212 @@ export function renderWorkspaceDashboard() {
     refreshWorkspaceDashboard(true);
   });
 
+  document.getElementById('wsdash-chat-open').addEventListener('click', () => {
+    if (chatManagerId) hooks.openInCanvas(chatManagerId);
+  });
+  document.getElementById('wsdash-chat-remote').addEventListener('click', () => {
+    const cur = S.activeWorkspace();
+    if (cur) hooks.setAgentRemote(cur.id);
+  });
+  document.getElementById('wsdash-chat-fold').addEventListener('click', () => {
+    ws.dashChatFolded = !ws.dashChatFolded;
+    S.scheduleSave();
+    renderWorkspaceDashboard();
+  });
+  wireChatSplit(ws);
+  drawManagerChat(ws, { focus: typing || firstDock });
+
   refreshWorkspaceDashboard(true);
+}
+
+// --- chat | map: two halves, with a bar to drag between them --------------------
+
+const SPLIT_DEFAULT = 0.5; // the chat's share of the width
+const CHAT_MIN_PX = 320;
+const MAP_MIN_PX = 240;
+
+function chatSplit(ws) {
+  const v = Number(ws.dashChatSplit);
+  return v >= 0.15 && v <= 0.85 ? v : SPLIT_DEFAULT;
+}
+
+function wireChatSplit(ws) {
+  const split = document.getElementById('wsdash-split');
+  const main = document.getElementById('wsdash-main');
+  const chat = document.getElementById('wsdash-chat');
+  if (!split || !main || !chat) return;
+
+  // The share goes through a CSS variable, so the folded and the no-manager
+  // states can still give the chat their own width.
+  const show = (frac) => {
+    chat.style.setProperty('--chat-split', (frac * 100).toFixed(1) + '%');
+    split.setAttribute('aria-valuenow', String(Math.round(frac * 100)));
+  };
+  // Neither half may be dragged away: the limits follow the room there is.
+  const clamp = (frac) => {
+    const w = main.getBoundingClientRect().width || 1;
+    const lo = Math.min(SPLIT_DEFAULT, CHAT_MIN_PX / w);
+    const hi = Math.max(SPLIT_DEFAULT, 1 - MAP_MIN_PX / w);
+    return Math.min(hi, Math.max(lo, frac));
+  };
+  const keep = (frac) => {
+    ws.dashChatSplit = Math.round(clamp(frac) * 1000) / 1000;
+    show(ws.dashChatSplit);
+    S.scheduleSave();
+    if (dockedId) TM.fitTerminal(dockedId);
+    refreshWorkspaceDashboard(true);
+  };
+  show(chatSplit(ws));
+
+  split.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    split.setPointerCapture(e.pointerId);
+    main.classList.add('resizing');
+    const rect = main.getBoundingClientRect();
+    let frac = chatSplit(ws);
+    let raf = 0;
+    const move = (ev) => {
+      frac = clamp((ev.clientX - rect.left) / (rect.width || 1));
+      show(frac);
+      // the map follows the bar; the terminal refits by itself (it watches its size)
+      if (!raf) raf = requestAnimationFrame(() => { raf = 0; if (lastStats) drawMap(ws, lastStats); });
+    };
+    const done = () => {
+      split.removeEventListener('pointermove', move);
+      split.removeEventListener('pointerup', done);
+      split.removeEventListener('pointercancel', done);
+      main.classList.remove('resizing');
+      keep(frac);
+    };
+    split.addEventListener('pointermove', move);
+    split.addEventListener('pointerup', done);
+    split.addEventListener('pointercancel', done);
+  });
+  split.addEventListener('dblclick', () => keep(SPLIT_DEFAULT));
+  split.addEventListener('keydown', (e) => {
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+    e.preventDefault();
+    keep(chatSplit(ws) + (e.key === 'ArrowLeft' ? -0.02 : 0.02));
+  });
+}
+
+// --- manager chat -----------------------------------------------------------
+
+function paneHasFocus(termId) {
+  const rt = TM.getRuntime(termId);
+  return !!(rt && rt.pane && rt.pane.contains(document.activeElement));
+}
+
+// Give the borrowed pane back to the canvas. Called before every rebuild and
+// by the UI whenever the dashboard is not what is on screen.
+export function releaseManagerChat() {
+  const id = dockedId;
+  dockedId = null;
+  if (!id) return;
+  const rt = TM.getRuntime(id);
+  if (!rt || !rt.pane.classList.contains('docked')) return;
+  rt.pane.classList.remove('docked');
+  // the peek overlay may have taken the pane since — then it is its to return
+  if (rt.pane.parentElement && rt.pane.parentElement.id === 'peek-body') return;
+  rt.pane.classList.remove('peeked');
+  rt.pane.classList.add('hidden'); // the canvas decides when it shows again
+  document.getElementById('panes').appendChild(rt.pane);
+}
+
+const CHAT_STATUS = {
+  working: 'working…',
+  idle: 'ready — type below',
+  approval: 'is asking you something',
+  saved: 'not started',
+  exited: 'stopped',
+};
+
+function drawChatHead(ws) {
+  const title = document.getElementById('wsdash-chat-title');
+  if (!title) return;
+  // Which agents are on the owner's phone (Remote Control): every agent, or
+  // only the manager.
+  const remote = document.getElementById('wsdash-chat-remote');
+  const all = remoteSetting(ws) === REMOTE_ALL;
+  remote.textContent = all ? '📱 every agent' : '📱 manager only';
+  remote.title = (all
+    ? 'Remote Control is on for every agent of this workspace: each one is in the Claude app as "[' + ws.name + '] <terminal>", and you answer its permission questions there.'
+    : 'Remote Control is on for the manager only: a worker\'s permission question goes to the manager, which asks you in its own conversation.')
+    + '\nClick to change.';
+  const m = S.managerOf(ws);
+  const dot = document.getElementById('wsdash-chat-dot');
+  const sub = document.getElementById('wsdash-chat-sub');
+  if (!m) {
+    dot.className = 'dot st-saved';
+    title.textContent = 'Manager';
+    sub.textContent = 'none in this workspace yet';
+    return;
+  }
+  const status = TM.getStatus(m.id);
+  dot.className = 'dot st-' + status;
+  title.textContent = m.name;
+  const parts = [CHAT_STATUS[status] || status];
+  // the name this conversation has in the Claude app (Remote Control)
+  if (TM.isRunning(m.id) && m.agentSession) parts.push(`in the Claude app: “${m.agentSession}”`);
+  sub.textContent = parts.join(' · ');
+  sub.title = sub.textContent;
+}
+
+function drawManagerChat(ws, { focus = false } = {}) {
+  const box = document.getElementById('wsdash-chat');
+  const body = document.getElementById('wsdash-chat-body');
+  if (!box || !body) return;
+  const m = S.managerOf(ws);
+  chatManagerId = m ? m.id : null;
+  const folded = !!m && !!ws.dashChatFolded;
+  box.classList.toggle('no-manager', !m);
+  box.classList.toggle('folded', folded);
+  document.getElementById('wsdash-chat-tag').classList.toggle('hidden', !m);
+  document.getElementById('wsdash-chat-open').classList.toggle('hidden', !m);
+  const fold = document.getElementById('wsdash-chat-fold');
+  fold.classList.toggle('hidden', !m);
+  fold.textContent = folded ? '▸' : '◂';
+  fold.title = folded ? 'Show the chat with the manager' : 'Hide the chat (the map gets the room)';
+  drawChatHead(ws);
+
+  if (!m) {
+    body.replaceChildren(noManagerNote(ws));
+    return;
+  }
+  if (folded) return;
+
+  const rt = TM.ensureRuntime(m);
+  if (rt.pane.parentElement && rt.pane.parentElement.id === 'peek-body') return; // the peek overlay has it
+  rt.pane.classList.add('peeked', 'docked');
+  rt.pane.classList.remove('hidden', 'fullscreen');
+  body.appendChild(rt.pane);
+  dockedId = m.id;
+  requestAnimationFrame(() => {
+    if (dockedId !== m.id) return;
+    TM.fitTerminal(m.id);
+    if (focus) TM.focusTerminal(m.id);
+  });
+  if (focus) Sleep.wakeOnOpen(m.id).catch(() => {}); // a manager that has not started yet starts when you look at it
+}
+
+function noManagerNote(ws) {
+  const box = el('div', 'wsdash-chat-none');
+  box.appendChild(el('div', 'wsdash-chat-none-text',
+    'Give one Claude Code terminal the manager role and this panel becomes your chat with it: '
+    + 'you talk to the manager here (or in the Claude app), and it runs the other terminals. '
+    + 'A manager starts as soon as it has the role, and again every time Termivin opens.'));
+  const row = el('div', 'wsdash-chat-none-actions');
+  const add = el('button', 'btn btn-primary btn-sm', '＋ New manager terminal');
+  add.addEventListener('click', () => hooks.newManager());
+  row.appendChild(add);
+  for (const t of ws.terminals.filter((x) => x.type === 'claude' && !x.external).slice(0, 4)) {
+    const b = el('button', 'btn btn-ghost btn-sm', `Make “${t.name}” the manager`);
+    b.addEventListener('click', () => hooks.makeManager(t.id));
+    row.appendChild(b);
+  }
+  box.appendChild(row);
+  return box;
 }
 
 // Light refresh — called from the 1.5s live tick while the view is open.
@@ -157,10 +395,15 @@ export async function refreshWorkspaceDashboard(force = false) {
   const ws = S.activeWorkspace();
   if (!ws || ws.view !== 'dashboard') return;
   if (!document.getElementById('wsmap-canvas')) return renderWorkspaceDashboard();
+  // the manager changed (role given, taken away, terminal closed): redraw the chat
+  const manager = S.managerOf(ws);
+  if ((manager ? manager.id : null) !== chatManagerId) return renderWorkspaceDashboard();
+  drawChatHead(ws);
   if (refreshing && !force) return;
   refreshing = true;
   try {
     const [stats, proc, tok] = await Promise.all([getBusStats(), getProcStats(), getTokens()]);
+    lastStats = stats;
     drawMap(ws, stats);
     drawTiles(ws, proc);
     drawTermRows(ws, proc, tok, stats);
@@ -178,6 +421,15 @@ function agentInfo(stats, termId) {
   return stats.agents.find((a) => a.id === termId) || null;
 }
 
+// "Connected" for the map and the filters. A TermiAgent always is: it talks to
+// the other Claude Code agents through Claude Code's own messages, whether or
+// not it also uses the bus (which is for Codex and other agents).
+function onBusOf(t, a) {
+  if (t.role) return true;
+  const traffic = a ? a.traffic : { sent: 0, recv: 0 };
+  return !!(a && (a.registered || a.pending || traffic.sent + traffic.recv > 0));
+}
+
 function drawMap(ws, stats) {
   const termIds = new Set(ws.terminals.map((t) => t.id));
   const nodes = ws.terminals.map((t) => {
@@ -188,20 +440,23 @@ function drawMap(ws, stats) {
     // "On the bus" is anything the bus has actually touched: a registered
     // role, past traffic, or mail waiting. Every Termivin terminal hears
     // topic broadcasts, so a node with traces must never read as offline.
-    const onBus = !!(a && (a.registered || a.pending || traffic.sent + traffic.recv > 0));
+    const onBus = onBusOf(t, a);
+    // a Claude Code terminal with no other kind of agent around: the bus has
+    // nothing for it, so "off the bus" would be a false alarm
+    const noBus = (t.type === 'claude' || !!t.role) && !busMatters(ws, t);
     return {
       id: t.id,
       label: t.name,
       icon: info.icon,
       color: info.color,
       status: TM.getStatus(t.id),
-      sub: role || (onBus ? 'on the bus' : t.external ? 'external window' : 'off the bus'),
+      sub: t.role || role || (onBus ? 'on the bus' : t.external ? 'external window' : noBus ? 'no TermiAgent role' : 'off the bus'),
       badge: a && a.pending ? '✉ ' + a.pending : null,
       dim: !onBus,
       // Distinguishes "in my workspace but not on the bus" from external chips
       // (which are dim too but read differently — accent color + ⇄ icon).
-      offBus: !onBus && !t.external,
-      title: `${t.name}\n${info.label}${role ? '\nrole: ' + role : ''}\nsent ${traffic.sent} · received ${traffic.recv}\n${onBus ? '' : '(not on the bus — press 🔗 on the pane to connect)\n'}click to open in canvas`,
+      offBus: !onBus && !t.external && !noBus,
+      title: `${t.name}\n${info.label}${t.role ? '\nTermiAgent ' + t.role + ' — talks through Claude Code messages' : role ? '\nrole: ' + role : ''}\nsent ${traffic.sent} · received ${traffic.recv}\n${onBus ? '' : noBus ? '(give it a TermiAgent role from its ⋯ menu to let it talk to the other Claude Code agents)\n' : '(not on the bus — press 🔗 on the pane to connect)\n'}click to open in canvas`,
     };
   });
 
@@ -225,9 +480,13 @@ function drawMap(ws, stats) {
       const local = aIn ? l.from : l.to;
       const remote = aIn ? l.to : l.from;
       const rInfo = stats.agents.find((x) => x.id === remote);
-      const spaceId = rInfo ? rInfo.space : 'unknown';
+      // The other end is a terminal that no longer exists (closed, or removed
+      // by the manager), or one of ours the roster has not caught up on: that
+      // is not another workspace, and there is nothing to draw.
+      if (!rInfo || rInfo.space === ws.id) continue;
+      const spaceId = rInfo.space;
       const cur = extLinks.get(spaceId) || {
-        name: rInfo ? rInfo.spaceName : 'other workspace', count: 0, locals: new Map(),
+        name: rInfo.spaceName, count: 0, locals: new Map(),
       };
       cur.count += l.count;
       cur.locals.set(local, (cur.locals.get(local) || 0) + l.count);
@@ -288,7 +547,7 @@ function drawMap(ws, stats) {
   if (note) {
     const anyOnBus = stats.agents.some((a) => a.space === ws.id &&
       (a.registered || a.pending || (a.traffic && a.traffic.sent + a.traffic.recv > 0)));
-    note.classList.toggle('hidden', anyOnBus);
+    note.classList.toggle('hidden', anyOnBus || !ws.terminals.some((t) => busMatters(ws, t)));
   }
 }
 
@@ -328,10 +587,10 @@ function matchesFilter(t, agentInfoMap) {
   const st = TM.getStatus(t.id);
   const a = agentInfoMap.get(t.id) || null;
   const traffic = a ? a.traffic : { sent: 0, recv: 0 };
-  const onBus = !!(a && (a.registered || a.pending || traffic.sent + traffic.recv > 0));
+  const onBus = onBusOf(t, a);
   if (filterStatus !== 'all') {
     if (filterStatus === 'off-bus') {
-      if (t.external || onBus || !isAgentType(t.type)) return false;
+      if (t.external || onBus || !busMatters(S.activeWorkspace(), t)) return false;
     } else if (filterStatus !== st) {
       return false;
     }
@@ -374,7 +633,7 @@ function drawTermRows(ws, proc, tok, stats) {
     const s = proc.byKey[t.id];
     const a = agentInfoMap.get(t.id);
     const traffic = a ? a.traffic : { sent: 0, recv: 0 };
-    const onBus = !!(a && (a.registered || a.pending || traffic.sent + traffic.recv > 0));
+    const onBus = onBusOf(t, a);
 
     const row = el('div', 'side-row');
     const dot = el('span', 'dot st-' + st);
@@ -470,7 +729,7 @@ function openAgentRowMenu(termId, anchor, ctx) {
     } else {
       add('📬   Push recv into pane', () => hooks.nudgeAgent(termId));
     }
-    if (!ctx.onBus) add('🔗   Connect to bus', () => hooks.connectAgent(termId));
+    if (!ctx.onBus && busMatters(S.activeWorkspace(), meta)) add('🔗   Connect to bus', () => hooks.connectAgent(termId));
     const listening = hooks.isAutoListen(termId);
     add(listening
       ? '🎧   Auto-listen: ON — click to turn off'
@@ -534,8 +793,8 @@ function drawBulkActions(ws, stats) {
   const offBusAgents = ws.terminals.filter((t) => {
     const a = agentInfoMap.get(t.id);
     const traffic = a ? a.traffic : { sent: 0, recv: 0 };
-    const onBus = !!(a && (a.registered || a.pending || traffic.sent + traffic.recv > 0));
-    return isAgent(t) && TM.isRunning(t.id) && !onBus;
+    const onBus = onBusOf(t, a);
+    return isAgent(t) && TM.isRunning(t.id) && !onBus && busMatters(ws, t);
   });
 
   const btn = (label, cls, onClick) => {
@@ -779,7 +1038,8 @@ function drawFeed(ws, stats) {
 // Live pulse from a bus event (wired by ui.js).
 export function pulseWorkspaceMap(evt) {
   const ws = S.activeWorkspace();
-  if (!ws || ws.view !== 'dashboard' || !map || evt.type !== 'msg') return;
+  // 'msg' is bus mail; 'native' is a Claude Code message between TermiAgents
+  if (!ws || ws.view !== 'dashboard' || !map || (evt.type !== 'msg' && evt.type !== 'native') || !evt.to) return;
   const termIds = new Set(ws.terminals.map((t) => t.id));
   let a = evt.from;
   let b = evt.to;

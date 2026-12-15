@@ -53,6 +53,9 @@ TermiAgents (a workspace's manager agent and its workers):
                     (manager only; one worker per folder, three new ones per conversation)
   spawn-extra       The same past that limit — the owner is asked first
   wake <worker>     Start a worker that is not running
+  stop <worker>     Stop a worker (its conversation is kept)
+  restart <worker>  Restart a worker in place, keeping its conversation
+  remove <worker>   Take a worker out of the workspace — the owner is asked first
   approvals         Questions waiting on the workers' screens
   approve <worker> <option> --prompt "<question>"
                     Answer one — the owner is asked first

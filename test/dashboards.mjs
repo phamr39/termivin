@@ -42,7 +42,8 @@ const ids = await page.evaluate(async () => {
   const a = mk(ws1, 'TermiFast', 'claude');
   const b = mk(ws1, 'TermiEco', 'shell');
   const ws2 = S.addWorkspace('Ocean Park');
-  const c = mk(ws2, 'TermiUni', 'claude');
+  // Codex: the bus carries Claude Code ↔ Codex, not Claude Code ↔ Claude Code
+  const c = mk(ws2, 'TermiUni', 'codex');
   const d = mk(ws2, 'TermiPearl', 'shell');
   state.activeWorkspaceId = ws1.id;
   state.appView = 'ws';

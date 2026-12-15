@@ -251,8 +251,26 @@ function renderWorker(w) {
   const state = w.waiting ? 'waiting for an approval' : ({
     saved: 'not running', exited: 'stopped', approval: 'waiting for an approval',
   }[w.status] || w.status);
-  return `  ${w.session}\n      folder: ${w.folder}\n      state:  ${state}` +
-    (w.waiting ? `\n      asks:   ${clean(w.waiting)}` : '');
+  // who gets a waiting worker's question: the owner directly when the worker
+  // has Remote Control, the manager (termivin approve) when it has not
+  const route = w.remote
+    ? 'the owner sees it in the Claude app, in this worker\'s own session'
+    : 'the owner does not see it: carry it with termivin approve';
+  // Two names: the session name is the address for SendMessage; the terminal
+  // name is the short one the termivin commands take.
+  return `  ${w.session}\n      name:   ${w.name}\n      folder: ${w.folder}\n      state:  ${state}` +
+    (w.waiting ? `\n      asks:   ${clean(w.waiting)}\n      answer: ${route}` : '');
+}
+
+function remoteLine(setting, role) {
+  if (setting === 'manager') {
+    return role === 'manager'
+      ? 'Remote Control: manager only. A worker\'s permission question comes to you: termivin approvals.'
+      : 'Remote Control: manager only. The owner does not see this terminal.';
+  }
+  return role === 'manager'
+    ? 'Remote Control: every agent. The owner answers a worker\'s permission question on the phone, in that worker\'s own session; you do not carry it.'
+    : 'Remote Control: on. A permission question on your screen reaches the owner\'s phone; they answer it there.';
 }
 
 async function contextCmd() {
@@ -268,8 +286,9 @@ async function contextCmd() {
   console.log(`Your folder: ${me.folder}`);
   if (workspace.root) console.log(`Workspace folder: ${workspace.root}`);
   console.log(`Knowledge base: ${kb}`);
+  console.log(remoteLine(me.role === 'manager' ? workspace.remote : (me.remote ? 'all' : 'manager'), me.role));
   if (me.role === 'manager') {
-    console.log(`\nWorkers (${workers.length}) — message one with SendMessage, to: its session name:`);
+    console.log(`\nWorkers (${workers.length}) — message one with SendMessage, to: its session name (the first line); termivin commands take its short name:`);
     if (!workers.length) console.log('  none yet — open one with: termivin spawn --cwd <folder>');
     for (const w of workers) console.log(renderWorker(w));
     console.log(`\nNew workers opened in this conversation: ${spawn.opened} of ${spawn.free} you may open on your own.`);
@@ -317,7 +336,8 @@ async function spawnCmd(argv) {
 }
 
 async function wakeCmd(argv) {
-  const worker = positionals(argv)[0];
+  // every word is the name: a session name has spaces, and may arrive unquoted
+  const worker = positionals(argv).join(' ');
   if (!worker) {
     console.error('Usage: termivin wake <worker>');
     return 1;
@@ -326,6 +346,60 @@ async function wakeCmd(argv) {
   console.log(res.woke
     ? `${res.worker.session} is starting. Give it a minute, then send its task.`
     : `${res.worker.session} is already running.`);
+  return 0;
+}
+
+// stop / restart / remove a worker (the manager's commands)
+async function workerActionCmd(argv) {
+  const action = argv[0];
+  const worker = positionals(argv).join(' ');
+  if (!worker) {
+    console.error(`Usage: termivin ${action} <worker>`);
+    return 1;
+  }
+  const res = await request('POST', '/' + action, { worker }, 40000);
+  if (action === 'stop') {
+    console.log(res.stopped
+      ? `Stopped ${res.worker.session}. Its conversation is kept: \`termivin wake ${res.worker.name}\` resumes it.`
+      : `${res.worker.session} was not running.`);
+  } else if (action === 'restart') {
+    console.log(`Restarting ${res.worker.session}, keeping its conversation. Give it a minute before you message it.`);
+  } else {
+    console.log(`Removed worker ${res.removed.session} (${res.removed.folder}) from the workspace. Its folder is untouched.`);
+  }
+  return 0;
+}
+
+function readStdin(timeoutMs) {
+  return new Promise((resolve) => {
+    if (process.stdin.isTTY) return resolve('');
+    let raw = '';
+    let done = false;
+    const finish = () => { if (!done) { done = true; resolve(raw); } };
+    const timer = setTimeout(finish, timeoutMs);
+    process.stdin.setEncoding('utf8');
+    process.stdin.on('data', (c) => { raw += c; if (raw.length > 2e6) { clearTimeout(timer); finish(); } });
+    process.stdin.on('end', () => { clearTimeout(timer); finish(); });
+    process.stdin.on('error', () => { clearTimeout(timer); finish(); });
+  });
+}
+
+// `termivin hook` — Claude Code runs it after a tool call (the PostToolUse
+// hook in a TermiAgent's settings) with the call as JSON on stdin. When the
+// call was a cross-session message it tells the app who wrote to whom, so the
+// dashboard can show it. It prints nothing and never fails: a hook must not
+// get in the agent's way.
+async function hookCmd() {
+  try {
+    const data = JSON.parse((await readStdin(2000)) || '{}');
+    if (data.tool_name !== 'SendMessage') return 0;
+    const input = data.tool_input || {};
+    const to = String(input.to || input.recipient || '').trim();
+    if (!to) return 0;
+    const text = String(input.summary || input.message || input.content || '');
+    const firstLine = text.split(/\r?\n/).find((l) => l.trim()) || '';
+    await request('POST', '/native-msg', { to, summary: firstLine.trim().slice(0, 160) }, 3000);
+  } catch {}
   return 0;
 }
 
@@ -376,7 +450,8 @@ async function allowCmd(argv) {
 const COMMANDS = {
   register, who, send, recv, topics: topicsCmd, topic: topicCmd,
   context: contextCmd, workers: workersCmd, spawn: spawnCmd, 'spawn-extra': spawnCmd,
-  wake: wakeCmd, approvals: approvalsCmd, approve: approveCmd, allow: allowCmd,
+  wake: wakeCmd, stop: workerActionCmd, restart: workerActionCmd, remove: workerActionCmd,
+  approvals: approvalsCmd, approve: approveCmd, allow: allowCmd, hook: hookCmd,
 };
 
 function isBusCommand(cmd) {

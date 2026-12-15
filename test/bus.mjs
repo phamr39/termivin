@@ -137,10 +137,20 @@ bus.setRoster([
   { termId: 't2', spaceId: 'ws1', spaceName: 'Riverside', name: 'TermiEco', type: 'codex', status: 'idle' },
   { termId: 't4', spaceId: 'ws1', spaceName: 'Riverside', name: 'TermiPearl', type: 'claude', status: 'idle' },
 ]);
+// The bus carries messages to and from agents that are not Claude Code. Two
+// Claude Code terminals talk through Claude Code's own messages instead, so a
+// broadcast from one skips the other.
 const bcast = await call('t1', 'POST', '/publish', { to: '@all', body: 'deploying now' });
-check('broadcast hits every peer but self', bcast.json.delivered.length === 2, bcast.json);
+check('a broadcast from Claude Code reaches the Codex peer and skips Claude Code',
+  bcast.json.delivered.join() === 'TermiEco' && bus.pendingCount('t4') === 0, [bcast.json, bus.pendingCount('t4')]);
 const b2 = await call('t2', 'GET', '/recv');
 check('broadcast is flagged', b2.json.messages[0]?.broadcast === true, b2.json.messages[0]);
+const c2c = await call('t1', 'POST', '/publish', { to: 'TermiPearl', body: 'psst' });
+check('Claude Code to Claude Code is refused, and says to use SendMessage',
+  c2c.status === 409 && /SendMessage/.test(c2c.json.error) && /TermiPearl/.test(c2c.json.error) && bus.pendingCount('t4') === 0, c2c);
+const fromCodex = await call('t2', 'POST', '/publish', { to: '@all', body: 'codex to everyone' });
+check('a broadcast from Codex hits every peer but self', fromCodex.json.delivered.length === 2, fromCodex.json);
+await call('t1', 'GET', '/recv'); // read, so the queues below start clean
 
 // --- rate limit ---
 let limited = false;

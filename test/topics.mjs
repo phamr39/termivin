@@ -22,9 +22,9 @@ console.log('bus at', url);
 const ROSTER = [
   { termId: 't1', spaceId: 'ws1', spaceName: 'Riverside', name: 'TermiFast', type: 'claude', status: 'idle' },
   { termId: 't2', spaceId: 'ws1', spaceName: 'Riverside', name: 'TermiEco', type: 'codex', status: 'idle' },
-  { termId: 't3', spaceId: 'ws2', spaceName: 'Ocean Park', name: 'TermiUni', type: 'claude', status: 'idle' },
+  { termId: 't3', spaceId: 'ws2', spaceName: 'Ocean Park', name: 'TermiUni', type: 'codex', status: 'idle' },
   { termId: 't4', spaceId: 'ws2', spaceName: 'Ocean Park', name: 'TermiPearl', type: 'claude', status: 'idle' },
-  { termId: 't5', spaceId: 'ws3', spaceName: 'Skylake', name: 'TermiCity', type: 'claude', status: 'idle' },
+  { termId: 't5', spaceId: 'ws3', spaceName: 'Skylake', name: 'TermiCity', type: 'codex', status: 'idle' },
 ];
 bus.setRoster(ROSTER);
 
@@ -82,6 +82,14 @@ check('non-representative peers do not hear external topic mail', t2got.json.mes
 const repGot = await call('t1', 'GET', '/recv');
 check('representative receives the external message',
   repGot.json.messages.length === 1 && repGot.json.messages[0].body === 'ws2 asking about deploys', repGot.json);
+
+// Claude Code to Claude Code is not bus traffic, a topic included: t4 and the
+// representative t1 are both Claude Code.
+const c2c = await call('t4', 'POST', '/publish', { to: '#deploys', body: 'claude asking claude' });
+check('a topic whose representative is Claude Code refuses a Claude Code sender',
+  c2c.status === 409 && /SendMessage/.test(c2c.json.error), c2c);
+const repAfter = await call('t1', 'GET', '/recv');
+check('…and nothing reached the representative', repAfter.json.messages.length === 0, repAfter.json);
 
 // topic:name addressing form
 const alt = await call('t5', 'POST', '/publish', { to: 'topic:deploys', body: 'ws3 here' });

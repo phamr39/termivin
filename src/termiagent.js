@@ -27,6 +27,10 @@ const path = require('path');
 const templates = require('./termiagent-templates');
 
 const FREE_SPAWNS = 3; // new workers a manager may open per conversation unasked
+// A worker on the owner's phone (Remote Control) that is still at the same
+// question after this long: the phone may be off, or Remote Control may not
+// have connected — the manager is told after all.
+const PHONE_GRACE_MS = 3 * 60 * 1000;
 const START_GRACE_MS = 8000; // a just-started agent looks idle before its prompt is up
 const ENTER_DELAY_MS = 150;
 const QUEUE_TTL_MS = 30 * 60 * 1000;
@@ -37,8 +41,11 @@ function createTermiAgent({
   // Is an agent CLI really running in this terminal? Text typed into a pane
   // whose agent has exited would run as a shell command.
   isAgentAlive = async () => true,
+  // An agent sent another a cross-session message (reported by its hook).
+  onNativeMessage = () => {},
   now = () => Date.now(),
   startGraceMs = START_GRACE_MS,
+  phoneGraceMs = PHONE_GRACE_MS,
 }) {
   const dir = path.join(userData, 'termiagent');
   let appState = null;
@@ -82,7 +89,14 @@ function createTermiAgent({
   // The name an agent's Claude Code session answers to: the one it was started
   // with while it runs (a rename only reaches it at its next start).
   function session(ws, t) {
-    return (isRunning(t) && t.agentSession) || launch.sessionName(ws.name, t.name);
+    return (isRunning(t) && t.agentSession) || launch.sessionName(ws.name, t.name, t.role);
+  }
+
+  // Is this agent on the owner's phone right now (Remote Control)? What it was
+  // started with while it runs; what the workspace's setting gives it otherwise.
+  function onPhone(ws, t) {
+    if (isRunning(t) && typeof t.agentRemote === 'boolean') return t.agentRemote;
+    return launch.hasRemoteControl(t.role, ws);
   }
 
   function describe(ws, t) {
@@ -93,15 +107,42 @@ function createTermiAgent({
       session: session(ws, t),
       folder: t.cwd || '',
       status: status(t),
+      remote: onPhone(ws, t),
       waiting: s && s.running && s.approval ? (s.approval.question || s.approval.excerpt || 'a question on screen') : null,
     };
   }
 
+  // Letters and digits only: "[Ocean Park] Api", "ocean park api" and the
+  // "Ocean-Park-Api" of earlier versions (still in older notes) are one name.
+  const bare = (s) => String(s || '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+  // Claude Code lists a session as "name [ref]"; an agent may pass that on.
+  const withoutRef = (s) => String(s || '').trim().replace(/\s+\[[0-9a-f]{4,}\]$/i, '');
+
   function findWorker(ws, needle) {
-    const n = String(needle || '').trim().toLowerCase();
+    const raw = withoutRef(needle);
+    const n = raw.toLowerCase();
     if (!n) return null;
-    return workersOf(ws).find((t) =>
-      t.id === needle || t.name.toLowerCase() === n || session(ws, t).toLowerCase() === n) || null;
+    const workers = workersOf(ws);
+    const exact = workers.find((t) =>
+      t.id === needle || t.name.toLowerCase() === n || session(ws, t).toLowerCase() === n);
+    if (exact) return exact;
+    const b = bare(raw);
+    if (!b) return null;
+    const loose = workers.filter((t) => bare(t.name) === b || bare(session(ws, t)) === b);
+    return loose.length === 1 ? loose[0] : null;
+  }
+
+  // A TermiAgent anywhere in the app by the name its session answers to —
+  // session names are one address space for the whole computer.
+  function findBySession(needle) {
+    const n = withoutRef(needle).toLowerCase();
+    if (!n) return null;
+    for (const ws of workspaces()) {
+      for (const t of ws.terminals) {
+        if (t.role && !t.external && session(ws, t).toLowerCase() === n) return { ws, t };
+      }
+    }
+    return null;
   }
 
   // --- files ----------------------------------------------------------------
@@ -264,17 +305,50 @@ function createTermiAgent({
   const onStatus = (termId) => { flush(termId); };
   hub.on('status', onStatus);
 
+  // Claude Code asks "do you trust this folder?" before a session exists, so
+  // before Remote Control can show anything on a phone.
+  function beforeRemoteControl(approval) {
+    const text = [approval.question, approval.excerpt, ...(approval.options || []).map((o) => o.label)].join(' ');
+    return /\btrust\b/i.test(text);
+  }
+
   // A worker stopped at a question: tell its manager once. Plain words only —
   // if the manager's agent has exited, this line reaches a shell.
+  // A worker that runs with Remote Control is different: Claude Code shows the
+  // owner that question on the phone, in the worker's own session, and the
+  // manager would only ask the owner the same thing a second time. So the
+  // manager hears of it only when the question is still there after a while.
+  // `termivin workers` and `termivin approvals` list it all along.
   const noticed = new Set();
+  const pendingLate = new Map(); // approval id -> timer
+  const notice = (approval) => {
+    noticed.add(approval.id);
+    if (noticed.size > 500) noticed.delete(noticed.values().next().value);
+  };
   const onApproval = (termId, approval) => {
     const f = find(termId);
     if (!f || f.t.role !== 'worker' || !launch) return;
     const manager = managerOf(f.ws);
     if (!manager || !approval || noticed.has(approval.id)) return;
-    noticed.add(approval.id);
-    if (noticed.size > 500) noticed.delete(noticed.values().next().value);
-    say(manager.id, `Notice from the Termivin app: worker ${session(f.ws, f.t)} is waiting for an approval. Run termivin approvals to see the question.`);
+    if (!onPhone(f.ws, f.t) || beforeRemoteControl(approval)) {
+      notice(approval);
+      say(manager.id, `Notice from the Termivin app: worker ${session(f.ws, f.t)} is waiting for an approval. Run termivin approvals to see the question.`);
+      return;
+    }
+    if (pendingLate.has(approval.id)) return;
+    const timer = setTimeout(() => {
+      pendingLate.delete(approval.id);
+      const s = hub.get(termId);
+      if (!s || !s.running || !s.approval || s.approval.id !== approval.id || noticed.has(approval.id)) return;
+      const now2 = find(termId);
+      const boss = now2 && managerOf(now2.ws);
+      if (!now2 || !boss) return;
+      notice(approval);
+      const mins = Math.max(1, Math.round(phoneGraceMs / 60000));
+      say(boss.id, `Notice from the Termivin app: worker ${session(now2.ws, now2.t)} has been waiting for an approval for ${mins} minute${mins > 1 ? 's' : ''}. The owner can answer it in the Claude app, in that session. Run termivin approvals to see the question.`);
+    }, phoneGraceMs);
+    if (timer.unref) timer.unref();
+    pendingLate.set(approval.id, timer);
   };
   hub.on('approval', onApproval);
 
@@ -370,7 +444,7 @@ function createTermiAgent({
     saveCounts();
     return ok({
       created: true,
-      worker: { name: r.name, role: 'worker', session: launch.sessionName(ws.name, r.name), folder: home, status: 'working', waiting: null },
+      worker: { name: r.name, role: 'worker', session: launch.sessionName(ws.name, r.name, 'worker'), folder: home, status: 'working', remote: launch.hasRemoteControl('worker', ws), waiting: null },
       opened: count.n,
       free: FREE_SPAWNS,
     });
@@ -449,7 +523,8 @@ function createTermiAgent({
   const bad = (code, error) => ({ code, body: { error } });
 
   async function handle({ route, method, me, readBody }) {
-    const routes = ['/context', '/workers', '/spawn', '/wake', '/approvals', '/approve', '/allow'];
+    const routes = ['/context', '/workers', '/spawn', '/wake', '/stop', '/restart', '/remove',
+      '/approvals', '/approve', '/allow', '/native-msg'];
     if (!routes.includes(route)) return null;
     await ready;
     const caller = find(me);
@@ -461,7 +536,7 @@ function createTermiAgent({
       const isManager = t.role === 'manager';
       return ok({
         me: describe(ws, t),
-        workspace: { name: ws.name, root: ws.root || null },
+        workspace: { name: ws.name, root: ws.root || null, remote: launch.remoteSetting(ws) },
         manager: manager ? describe(ws, manager) : null,
         kb: t.role ? kbDir(ws) : null,
         workers: workersOf(ws).map((w) => describe(ws, w)),
@@ -472,12 +547,34 @@ function createTermiAgent({
     if (route === '/workers' && method === 'GET') {
       return ok({
         workspace: ws.name,
+        remote: launch.remoteSetting(ws),
         manager: manager ? describe(ws, manager) : null,
         workers: workersOf(ws).map((w) => describe(ws, w)),
       });
     }
 
-    // Everything below changes something: the workspace's manager only.
+    // Reported by an agent's own PostToolUse hook after it sent a cross-session
+    // message. Nothing is delivered here; the dashboards show who talks to whom.
+    if (route === '/native-msg' && method === 'POST') {
+      if (!t.role) return bad(403, 'only TermiAgents report their messages');
+      const body = await readBody();
+      if (!body) return bad(400, 'invalid json');
+      const to = String(body.to || '').trim().slice(0, 120);
+      if (!to) return bad(400, 'missing recipient');
+      const target = findBySession(to)
+        || (() => { const w = ws.terminals.find((x) => x.role && !x.external && x.name.toLowerCase() === to.toLowerCase()); return w ? { ws, t: w } : null; })();
+      onNativeMessage({
+        from: t.id,
+        to: target ? target.t.id : null,
+        toName: to,
+        subject: String(body.summary || '').slice(0, 200),
+      });
+      return ok({ known: !!target });
+    }
+
+    // Everything below changes something: the workspace's manager only — and
+    // whichever terminal holds that role now. A manager appointed later has the
+    // same authority over workers that were there before it.
     if (t.role !== 'manager') return bad(403, 'only the workspace manager can do this');
 
     if (route === '/approvals' && method === 'GET') return ok({ approvals: approvals(ws) });
@@ -505,6 +602,31 @@ function createTermiAgent({
       return ok({ worker: { ...describe(ws, w), status: 'working' }, woke: true });
     }
 
+    if (route === '/stop' || route === '/restart' || route === '/remove') {
+      const w = findWorker(ws, body.worker);
+      if (!w) return bad(404, `no such worker in this workspace: ${body.worker || '(none)'}`);
+      const run = (cmd) => invokeRenderer(cmd, { termId: w.id }).catch((err) => ({ error: err.message }));
+      if (route === '/stop') {
+        if (!isRunning(w)) return ok({ worker: describe(ws, w), stopped: false });
+        const r = await run('term.stop');
+        if (!r || r.error) return bad(409, `could not stop ${w.name}` + (r && r.error ? `: ${r.error}` : ''));
+        return ok({ worker: { ...describe(ws, w), status: 'exited', waiting: null }, stopped: true });
+      }
+      if (route === '/restart') {
+        // running: restart in place, keeping its conversation; not running: start it
+        const r = await run(isRunning(w) ? 'term.restart' : 'term.restore');
+        if (!r || r.error) return bad(409, `could not restart ${w.name}` + (r && r.error ? `: ${r.error}` : ''));
+        return ok({ worker: { ...describe(ws, w), status: 'working', waiting: null }, restarted: true });
+      }
+      // The owner decides who leaves the team: `termivin remove` sits behind an
+      // "ask" rule, so Claude Code has asked them before this request is made.
+      const gone = { name: w.name, session: session(ws, w), folder: w.cwd || '' };
+      const r = await run('term.remove');
+      if (!r || r.error) return bad(409, `could not remove ${w.name}` + (r && r.error ? `: ${r.error}` : ''));
+      queues.delete(w.id); // nothing is typed into a terminal that is gone
+      return ok({ removed: gone });
+    }
+
     if (route === '/approve') return approve(ws, body);
     if (route === '/allow') return allow(ws, body);
     return bad(404, 'no such route');
@@ -521,6 +643,8 @@ function createTermiAgent({
     stop() {
       hub.off('status', onStatus);
       hub.off('approval', onApproval);
+      for (const timer of pendingLate.values()) clearTimeout(timer);
+      pendingLate.clear();
       queues.clear();
     },
     FREE_SPAWNS,

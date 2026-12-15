@@ -1073,6 +1073,105 @@ body.dragging-pane .pane-bar { cursor: grabbing; }
   display: flex;
   flex-direction: column;
 }
+/* The dashboard's main area, two halves side by side: the chat with the
+   manager on the left, the map on the right, and a bar to drag between them
+   (--chat-split is the chat's share of the width). The chat body hosts the
+   manager's real pane (.pane.peeked fills it), so what you type there goes
+   straight into its Claude Code session. */
+.wsdash-main { flex: 1; min-width: 0; display: flex; flex-direction: row; }
+.wsdash-main > .wsdash-map { min-width: 0; min-height: 0; }
+.wsdash-chat {
+  flex: 0 1 var(--chat-split, 50%);
+  min-width: 260px;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+}
+.wsdash-split {
+  flex: 0 0 7px;
+  position: relative;
+  cursor: col-resize;
+  touch-action: none;
+  background: var(--bg-panel);
+  border-left: 1px solid var(--border-strong);
+  outline: none;
+}
+/* the grip: a short line that lights up, so the bar reads as something to drag */
+.wsdash-split::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 2px;
+  width: 2px;
+  height: 34px;
+  margin-top: -17px;
+  border-radius: 2px;
+  background: var(--border-strong);
+  transition: background 0.12s, height 0.12s, margin-top 0.12s;
+}
+.wsdash-split:hover::after,
+.wsdash-split:focus-visible::after,
+.wsdash-main.resizing .wsdash-split::after {
+  background: var(--accent);
+  height: 64px;
+  margin-top: -32px;
+}
+.wsdash-main.resizing { cursor: col-resize; user-select: none; }
+/* while the bar moves, nothing under the pointer may take the drag */
+.wsdash-main.resizing .wsdash-chat-body,
+.wsdash-main.resizing .wsdash-map { pointer-events: none; }
+/* without a manager the panel is a short note, not half the dashboard */
+.wsdash-chat.no-manager { flex: 0 0 340px; }
+/* folded: a strip with the button that brings the chat back */
+.wsdash-chat.folded { flex: 0 0 36px; min-width: 0; border-right: 1px solid var(--border-strong); }
+.wsdash-chat.folded .wsdash-chat-body { display: none; }
+.wsdash-chat.folded .wsdash-chat-bar {
+  flex: 1;
+  flex-direction: column;
+  padding: 8px 0;
+  border-bottom: none;
+}
+.wsdash-chat.folded .wsdash-chat-bar > :not(#wsdash-chat-fold):not(#wsdash-chat-dot) { display: none; }
+.wsdash-chat.folded + .wsdash-split,
+.wsdash-chat.no-manager + .wsdash-split { display: none; }
+.wsdash-chat.no-manager { border-right: 1px solid var(--border-strong); }
+.wsdash-chat-bar {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 7px 12px;
+  background: var(--bg-raised);
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+}
+.wsdash-chat-title {
+  font-weight: 600;
+  font-size: 13px;
+  white-space: nowrap;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.wsdash-chat-bar > .btn,
+.wsdash-chat-bar > .pane-btn,
+.wsdash-chat-bar > .role-tag,
+.wsdash-chat-bar > .dot { flex-shrink: 0; }
+.wsdash-chat-sub {
+  /* the first thing to give way when the chat is narrow: the name stays whole */
+  flex: 0 100 auto;
+  font-size: 11.5px;
+  color: var(--text-faint);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wsdash-chat-body { flex: 1; min-height: 0; position: relative; }
+.wsdash-chat.no-manager .wsdash-chat-body { flex: none; padding: 12px 14px 14px; }
+.wsdash-chat-none-text { font-size: 12.5px; line-height: 1.55; color: var(--text-dim); max-width: 760px; }
+.wsdash-chat-none-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+
 /* The legend is a static footer strip, never an overlay — nothing on the map
    can end up covered by it. */
 .wsdash-map-canvas {

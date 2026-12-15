@@ -122,13 +122,13 @@ await page.click('#nt-cancel');
 await waitStatus(ids.boss, ['idle'], 20000);
 let out = await run(ids.boss, 'termivin context', /Commands:termivinworkers/);
 check('termivin context: who it is, and its session name',
-  /Youarethemanager"Boss"oftheTermivinworkspace"TAE2E"/.test(squash(out)) && /Yoursessionname:TA-E2E-Boss/.test(squash(out)), out);
+  /Youarethemanager"Boss"oftheTermivinworkspace"TAE2E"/.test(squash(out)) && /Yoursessionname:\[TAE2E\]Boss\(manager\)/.test(squash(out)), out);
 check('…no workers yet, and the allowance', /noneyet/.test(squash(out)) && /0of3/.test(squash(out)), out);
 
-out = await run(ids.boss, `termivin spawn --cwd ${q(svcOne)}`, /OpenedworkerTA-E2E-svc-one/, 40000);
+out = await run(ids.boss, `termivin spawn --cwd ${q(svcOne)}`, /Openedworker\[TAE2E\]svc-one/, 40000);
 let list = await terminals();
 let one = list.find((t) => t.name === 'svc-one');
-check('termivin spawn opens a worker terminal for the folder', /OpenedworkerTA-E2E-svc-one/.test(squash(out)) && !!one, out);
+check('termivin spawn opens a worker terminal for the folder', /Openedworker\[TAE2E\]svc-one/.test(squash(out)) && !!one, out);
 check('…a Claude Code worker in auto mode, in that folder, owned by the manager',
   one && one.role === 'worker' && one.type === 'claude' && one.cwd === svcOne && one.spawnedBy === ids.boss &&
   /--permission-mode auto$/.test(one.command), one);
@@ -137,9 +137,9 @@ check('…without taking the screen from what was open',
 
 out = await run(ids.boss, `termivin spawn --cwd ${q(svcOne)}`, /alreadyhasaworker/);
 list = await terminals();
-check('the same folder again is the same worker', /alreadyhasaworker:TA-E2E-svc-one/.test(squash(out)) && list.filter((t) => t.cwd === svcOne).length === 1, out);
+check('the same folder again is the same worker', /alreadyhasaworker:\[TAE2E\]svc-one/.test(squash(out)) && list.filter((t) => t.cwd === svcOne).length === 1, out);
 
-out = await run(ids.plain && ids.boss, 'termivin workers', /TA-E2E-svc-one/);
+out = await run(ids.plain && ids.boss, 'termivin workers', /\[TAE2E\]svc-one/);
 check('termivin workers lists it with its folder', squash(out).includes(squash('folder: ' + svcOne)), out);
 
 if (hasClaude && one) {
@@ -148,9 +148,9 @@ if (hasClaude && one) {
   const st = await waitStatus(one.id, ['approval'], 45000);
   check('a new folder\'s trust question stops the worker', st === 'approval', st);
   const approval = await page.evaluate((id) => window.__termivin.TM.getApproval(id), one.id);
-  out = await run(ids.boss, 'termivin approvals', /TA-E2E-svc-oneasks:/);
+  out = await run(ids.boss, 'termivin approvals', /\[TAE2E\]svc-oneasks:/);
   check('termivin approvals shows the worker\'s question to the manager',
-    /TA-E2E-svc-oneasks:/.test(squash(out)) && /trust/i.test(out), out);
+    /\[TAE2E\]svc-oneasks:/.test(squash(out)) && /trust/i.test(out), out);
   const no = approval && (approval.options || []).find((o) => /\b(no|exit)\b/i.test(o.label));
   if (no) {
     out = await run(ids.boss, `termivin approve svc-one ${no.key} --prompt 'something else entirely'`, /quotethequestion/);
@@ -170,20 +170,24 @@ if (hasClaude && one) {
 // --- a worker in a folder Claude Code already trusts starts in its role ------------------------
 if (hasClaude) {
   const repo = process.cwd();
-  out = await run(ids.boss, `termivin spawn --cwd ${q(repo)} --name Trusted`, /OpenedworkerTA-E2E-Trusted/, 40000);
+  out = await run(ids.boss, `termivin spawn --cwd ${q(repo)} --name Trusted`, /Openedworker\[TAE2E\]Trusted/, 40000);
   const trusted = (await terminals()).find((t) => t.name === 'Trusted');
-  check('a second worker opens for another folder', !!trusted && /OpenedworkerTA-E2E-Trusted/.test(squash(out)), out);
+  check('a second worker opens for another folder', !!trusted && /Openedworker\[TAE2E\]Trusted/.test(squash(out)), out);
   if (trusted) {
     const st = await waitStatus(trusted.id, ['idle', 'approval'], 60000);
     const text = await screen(trusted.id);
     check(`Claude Code accepts the role's launch flags and reaches its prompt (status ${st})`,
       st === 'idle' && !/unknown option|error: |not found|No such file/i.test(text), text.slice(-600));
     check('…under the session name its manager addresses it by', await page.evaluate((id) =>
-      window.__termivin.S.findTerminal(id).meta.agentSession, trusted.id) === 'TA-E2E-Trusted');
+      window.__termivin.S.findTerminal(id).meta.agentSession, trusted.id) === '[TA E2E] Trusted');
+    check('…with Remote Control on, like every agent', await page.evaluate((id) =>
+      window.__termivin.S.findTerminal(id).meta.agentRemote, trusted.id) === true);
+    check('…and Claude Code does not complain about Remote Control', !/remote control[^\n]*(fail|error|unavailable|not available|could not|unable)/i.test(text), text.slice(-600));
+    check('…and says Remote Control is active', /remote-control is active/i.test(text), text.replace(/https?:\/\/\S+/g, '<link>').slice(-400));
     let listed = null;
     try {
       const all = JSON.parse(execFileSync('claude', ['agents', '--json'], { encoding: 'utf8', timeout: 20000 }));
-      listed = (Array.isArray(all) ? all : all.agents || all.sessions || []).find((s) => s.name === 'TA-E2E-Trusted') || null;
+      listed = (Array.isArray(all) ? all : all.agents || all.sessions || []).find((s) => s.name === '[TA E2E] Trusted') || null;
       check('…and Claude Code lists the session under that name', !!listed, (Array.isArray(all) ? all : []).map((s) => s.name));
     } catch (err) {
       skip('claude agents --json: ' + String(err.message).split('\n')[0]);

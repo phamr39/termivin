@@ -9,17 +9,43 @@ export function isRole(role) {
   return ROLES.includes(role);
 }
 
-// The session name is the address other Claude Code sessions message
-// (SendMessage), and it travels on a shell command line — so it is reduced to
-// letters, digits, dot, underscore and hyphen, which need no quoting anywhere.
-export function sessionName(workspaceName, terminalName) {
+// The session name is three things at once: the line the owner reads in the
+// Claude app's session list (Remote Control), the address other Claude Code
+// sessions message (SendMessage), and an argument on a shell command line.
+// So it leads with the workspace — "[Ocean Park] Api", the manager marked
+// "[Ocean Park] Boss (manager)" — which keeps a workspace's agents together in
+// a list, and each part keeps only letters, digits, space, dot, underscore and
+// hyphen: nothing that means something inside quotes in any shell (quoteArg).
+// Claude Code delivers to such a name as it is (checked on 2.1.347).
+const PART_MAX = 28;
+
+export function sessionName(workspaceName, terminalName, role) {
   const clean = (s) => String(s || '')
     .normalize('NFC')
-    .replace(/[^\p{L}\p{N}._-]+/gu, '-')
-    .replace(/^-+|-+$/g, '');
+    .replace(/[^\p{L}\p{N} ._-]+/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, PART_MAX)
+    .trim();
   const ws = clean(workspaceName) || 'workspace';
   const t = clean(terminalName) || 'agent';
-  return `${ws}-${t}`.slice(0, 60);
+  return `[${ws}] ${t}${role === 'manager' ? ' (manager)' : ''}`;
+}
+
+// Which agents of a workspace get Remote Control. The manager always does: it
+// is the one the owner talks to. Workers do unless the workspace says
+// "manager only" — with it, a worker's permission question reaches the owner's
+// phone in that worker's own session, instead of going round by the manager.
+export const REMOTE_ALL = 'all';
+export const REMOTE_MANAGER = 'manager';
+
+export function remoteSetting(workspace) {
+  return workspace && workspace.agentRemote === REMOTE_MANAGER ? REMOTE_MANAGER : REMOTE_ALL;
+}
+
+export function hasRemoteControl(role, workspace) {
+  if (!isRole(role)) return false;
+  return role === 'manager' || remoteSetting(workspace) === REMOTE_ALL;
 }
 
 export function shellKind(shell) {
@@ -54,8 +80,11 @@ export function isClaudeCommand(command) {
 //   settingsFile permission rules for agents (who may message whom, what asks)
 //   addDirs      folders outside the terminal's own that it may read and write
 //                (the knowledge base)
-// A manager also gets Remote Control: the owner chats with it from the phone.
-export function withRoleFlags(command, { role, name, roleFile, settingsFile, addDirs = [], shell } = {}) {
+//   remote       start with Remote Control, under the same name: the owner
+//                chats with a manager, and answers any agent's permission
+//                questions, from the Claude app (see hasRemoteControl). A
+//                manager gets it whatever is passed.
+export function withRoleFlags(command, { role, name, roleFile, settingsFile, addDirs = [], shell, remote = false } = {}) {
   const base = String(command || '').trim();
   if (!isRole(role) || !isClaudeCommand(base)) return base;
   const q = (v) => quoteArg(v, shell);
@@ -66,6 +95,6 @@ export function withRoleFlags(command, { role, name, roleFile, settingsFile, add
   if (roleFile) parts.push('--append-system-prompt-file ' + q(roleFile));
   if (settingsFile) parts.push('--settings ' + q(settingsFile));
   if (name) parts.push('--name ' + q(name));
-  if (role === 'manager' && name) parts.push('--remote-control ' + q(name));
+  if ((role === 'manager' || remote) && name) parts.push('--remote-control ' + q(name));
   return parts.join(' ');
 }

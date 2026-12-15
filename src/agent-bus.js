@@ -501,6 +501,47 @@ function peersOf(termId) {
     .filter(Boolean);
 }
 
+// What the bus is for: agents that are not Claude Code (Codex, a custom agent
+// CLI), and Claude Code talking with them. Two Claude Code terminals talk with
+// Claude Code's own cross-session messages instead — delivered into the
+// session, no polling — so mail from one to the other is refused here, with
+// where to go.
+function isClaude(termId) {
+  const live = roster.get(termId);
+  // a TermiAgent role is only ever given to a Claude Code terminal
+  return !!(live && (live.type === 'claude' || live.role));
+}
+const NATIVE_HINT = 'Claude Code agents talk to each other with the SendMessage tool, not the agent bus '
+  + '(session names: `termivin workers`; a terminal needs a TermiAgent role to have one). '
+  + 'The bus carries messages to and from Codex and other agents';
+
+// A message one TermiAgent sent another with SendMessage, reported by the
+// sender's PostToolUse hook (`termivin hook`). Claude Code delivered it; this
+// only feeds the dashboards: traffic between the two, and the activity list.
+function recordNative({ from, to, toName, subject }) {
+  const a = roster.get(from);
+  if (!a) return false;
+  const b = to ? roster.get(to) : null;
+  const toSpace = b ? b.spaceId : a.spaceId;
+  if (b) bumpTraffic(from, to, a.spaceId, toSpace);
+  recentMessages.push({
+    ts: Date.now(),
+    from,
+    fromName: a.name,
+    fromSpace: a.spaceId,
+    to: b ? to : null,
+    toName: b ? b.name : stripControl(String(toName || '')).slice(0, 80),
+    toSpace,
+    kind: 'native',
+    subject: stripControl(String(subject || '')).slice(0, 200),
+    topic: null,
+    broadcast: false,
+  });
+  if (recentMessages.length > RECENT_MAX) recentMessages.splice(0, recentMessages.length - RECENT_MAX);
+  onEvent({ type: 'native', from, to: b ? to : null, fromSpace: a.spaceId, toSpace });
+  return true;
+}
+
 // Resolve a recipient by id or (case-insensitive) name, within the sender's
 // workspace only — the bus is scoped per workspace by design.
 function resolveTargets(fromId, to) {
@@ -633,6 +674,22 @@ async function handle(req, res) {
         return send(res, 404, { error: `no such agent in this workspace: ${body.to || '@all'}` });
       }
     }
+    // A broadcast stays one for whoever hears it, however many are left after
+    // the next step: agents are told not to answer broadcasts unasked.
+    const toMany = targets.length > 1;
+    // Claude Code to Claude Code is not bus traffic: leave the Claude Code
+    // terminals out of a broadcast, and say so when the message was meant for
+    // one of them. Anything to or from another kind of agent goes through.
+    if (isClaude(me)) {
+      const claudes = targets.filter((t) => isClaude(t.id));
+      if (claudes.length) {
+        targets = targets.filter((t) => !isClaude(t.id));
+        if (!targets.length) {
+          const names = claudes.map((t) => t.name).join(', ');
+          return send(res, 409, { error: `${names}: Claude Code, like this terminal. ${NATIVE_HINT}` });
+        }
+      }
+    }
     // ttl counts down one per hop; 0 means the chain is exhausted. (A plain
     // `Number(ttl) || DEFAULT` would turn 0 back into the default.)
     const askedTtl = Number(body.ttl);
@@ -651,7 +708,7 @@ async function handle(req, res) {
       corr: body.corr || null,
       ttl: ttl - 1,
       topic: topicName,
-      broadcast: targets.length > 1,
+      broadcast: toMany,
     };
     for (const t of targets) {
       deliver(t.id, { ...base, id: 'm_' + crypto.randomBytes(5).toString('hex'), to: t.id, toName: t.name },
@@ -884,6 +941,6 @@ function stop() {
 }
 
 module.exports = {
-  start, stop, setRoster, info, pendingCount, agentToken, ownerSend,
+  start, stop, setRoster, info, pendingCount, agentToken, ownerSend, recordNative,
   stats, createTopic, updateTopic, deleteTopic, setExtension,
 };
