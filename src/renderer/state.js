@@ -28,6 +28,10 @@ export async function loadState() {
   }
   if (state.appView !== 'home' && state.appView !== 'ws') state.appView = 'ws';
   if (typeof state.theme !== 'string') state.theme = 'termivin';
+  // minutes before a finished, minimized terminal falls asleep (0 = never) — see sleep.js
+  if (!Number.isFinite(state.sleepAfterMin) || state.sleepAfterMin < 0) state.sleepAfterMin = 30;
+  // terminals start only when you press their Resume / Start button, unless turned on
+  if (typeof state.autoStartOnOpen !== 'boolean') state.autoStartOnOpen = false;
   for (const ws of state.workspaces) {
     if (!ws.view || ws.view === 'terminals') ws.view = 'canvas';
     if (!('fullscreenTerminalId' in ws)) ws.fullscreenTerminalId = null;
@@ -169,6 +173,17 @@ export function addTerminal(wsId, meta) {
     savedTail: [],
     layout: defaultLayout(ws.terminals.length),
     external: meta.external || null, // { pid, hwnd, title } for attached OS windows
+    // Opt-in: when true, Termivin auto-types `termivin recv --wait 60\r` into
+    // the pane whenever mail arrives and the pane is safe to type into
+    // (running, idle for a few seconds, no approval prompt, not just nudged).
+    // Off by default because it presses Enter for you, which is a real gun.
+    autoListen: false,
+    // TermiAgent role: 'manager' (one per workspace, the agent the owner talks
+    // to) or 'worker' (owns one repo/folder). See docs/TERMIAGENT.md.
+    role: meta.role === 'manager' || meta.role === 'worker' ? meta.role : null,
+    // The id this agent has in the workspace folder (.termivin/agents/<id>.yml)
+    agentId: meta.agentId || null,
+    spawnedBy: meta.spawnedBy || null, // the manager that opened this worker
     createdAt: Date.now(),
   };
   ws.terminals.push(term);
@@ -192,6 +207,49 @@ export function removeTerminal(termId) {
     }
   }
   return null;
+}
+
+// Opt-in flag: Termivin auto-types `termivin recv --wait 60\r` into the pane
+// when mail arrives and the pane is safe to type into. Persisted so a restart
+// keeps whatever the user last chose.
+export function setAutoListen(termId, on) {
+  const t = findTerminal(termId);
+  if (!t) return false;
+  t.meta.autoListen = !!on;
+  scheduleSave();
+  return true;
+}
+
+// A workspace has at most one manager: giving the role to a terminal takes it
+// from whichever terminal held it.
+export function setTerminalRole(termId, role) {
+  const found = findTerminal(termId);
+  if (!found) return false;
+  const next = role === 'manager' || role === 'worker' ? role : null;
+  if (next === 'manager') {
+    for (const t of found.ws.terminals) if (t.role === 'manager' && t.id !== termId) t.role = null;
+  }
+  found.meta.role = next;
+  scheduleSave();
+  return true;
+}
+
+export function managerOf(ws) {
+  return (ws && ws.terminals.find((t) => t.role === 'manager' && !t.external)) || null;
+}
+
+// Link a workspace to the folder that holds its definition (.termivin/), or
+// unlink it with root = null. `repoId` is the id in that folder's workspace.yml;
+// `syncBase` is what both sides agreed on at the last sync (see ws-sync.js).
+export function linkWorkspace(wsId, { root, repoId = null } = {}) {
+  const ws = getWorkspace(wsId);
+  if (!ws) return false;
+  ws.root = root || null;
+  ws.repoId = root ? repoId : null;
+  if (!root) ws.syncBase = {};
+  else if (!ws.syncBase || typeof ws.syncBase !== 'object') ws.syncBase = {};
+  scheduleSave();
+  return true;
 }
 
 export function renameTerminal(termId, name) {

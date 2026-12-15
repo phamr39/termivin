@@ -25,6 +25,17 @@ const CJS = [
   'src/bus-client.js',
   'src/mac-app-name.js',
   'bin/termivin.js',
+  'src/hub.js',
+  'src/remote/index.js',
+  'src/remote/host-link.js',
+  'src/remote/chat.js',
+  'src/remote/transcripts.js',
+  'src/remote/turns.js',
+  'src/remote/media.js',
+  'src/term-probe.js',
+  'src/termiagent.js',
+  'src/termiagent-templates.js',
+  'src/workspace-files.js',
 ];
 const ESM = [
   'src/renderer/app.js',
@@ -37,6 +48,13 @@ const ESM = [
   'src/renderer/dashboard.js',
   'src/renderer/home.js',
   'src/renderer/themes.js',
+  'src/renderer/remote-commands.js',
+  'src/shared/approval.js',
+  'src/renderer/auto-listen.js',
+  'src/renderer/sleep.js',
+  'src/renderer/ws-sync.js',
+  'src/shared/agent-launch.js',
+  'src/shared/ws-reconcile.js',
 ];
 
 for (const f of CJS) {

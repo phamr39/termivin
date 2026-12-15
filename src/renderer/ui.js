@@ -8,6 +8,8 @@ import {
   PERMISSION_MODES, supportsPermissionMode, withPermissionMode, readPermissionMode,
 } from './presets.js';
 import { initDashData, onBusEvent } from './dash-data.js';
+import * as AutoListen from './auto-listen.js';
+import * as Sleep from './sleep.js';
 import {
   initWorkspaceDashboard, renderWorkspaceDashboard, refreshWorkspaceDashboard, pulseWorkspaceMap,
 } from './dashboard.js';
@@ -15,8 +17,24 @@ import {
   initHome, renderHome, refreshHome, pulseHomeMap, isHome, updatePeek, closePeek,
 } from './home.js';
 import { THEMES, applyThemeToDom } from './themes.js';
+import * as WsSync from './ws-sync.js';
 
 const $ = (sel) => document.querySelector(sel);
+
+// TermiAgent roles (docs/TERMIAGENT.md): what the small tag next to a
+// terminal's name says, and its tooltip.
+const ROLE_TAG = {
+  manager: { text: 'manager', title: 'Workspace manager — the one agent you talk to. Always running, with Remote Control on.' },
+  worker: { text: 'worker', title: 'Worker — owns this folder and takes its tasks from the workspace manager.' },
+};
+
+function roleTag(role) {
+  const info = ROLE_TAG[role];
+  if (!info) return null;
+  const tag = el('span', 'role-tag role-' + role, info.text);
+  tag.title = info.title;
+  return tag;
+}
 const isWin = window.termivin.platform === 'win32';
 const isMac = window.termivin.platform === 'darwin';
 
@@ -156,7 +174,7 @@ export const uiConfirm = (message, opts = {}) => showDialog(message, opts);
 export const uiAlert = (message, opts = {}) => showDialog(message, { ...opts, alertOnly: true });
 export const uiPrompt = (message, opts = {}) => showDialog(message, { ...opts, prompt: true });
 
-async function closeOrRemoveTerminal(termId) {
+export async function closeOrRemoveTerminal(termId) {
   const found = S.findTerminal(termId);
   if (!found) return;
   const t = found.meta;
@@ -180,7 +198,25 @@ async function closeOrRemoveTerminal(termId) {
   if (!yes) return;
   TM.disposeTerminal(termId);
   S.removeTerminal(termId);
+  AutoListen.forgetTerminal(termId);
+  Sleep.forget(termId);
   renderAll();
+}
+
+// Opening a terminal that is not running starts it — only with auto-start on
+// (Settings → Terminals; see sleep.js). Called after the pane is on screen, so
+// the terminal is sized to it before the process starts.
+function wakeTerminal(termId) {
+  Sleep.wakeOnOpen(termId).catch(() => {});
+}
+
+// Keep awake: never put to sleep when minimized, and always restored on start.
+function toggleKeepAwake(termId) {
+  const found = S.findTerminal(termId);
+  if (!found) return;
+  found.meta.keepAwake = !found.meta.keepAwake;
+  S.scheduleSave();
+  renderDock();
 }
 
 // Clone a terminal: open the new-terminal dialog prefilled with the source's
@@ -240,6 +276,8 @@ function connectPrompt(ws, self, peers) {
     '\'termivin send NAME "..."\' messages one agent — use @all to broadcast, add --ask for a question;',
     "'termivin recv --wait 60' blocks up to 60s waiting for messages;",
     '\'termivin topics\' lists cross-workspace topics — message one with: termivin send "#topic" "...".',
+    'To report to the human who owns this workspace (they may be on their phone): termivin send owner "...";',
+    'to show them a screenshot or any image: termivin send owner --image FILE "caption".',
     "Run 'termivin recv' whenever you finish a task or are about to wait on something —",
     'nothing pushes messages into your session, so unread mail sits there until you look.',
     'Do not reply to broadcasts unless the message asks you to.',
@@ -251,6 +289,28 @@ function connectPrompt(ws, self, peers) {
 // with one keystroke after glancing at what is queued. Same guardrail as
 // connectAgent: never inject while the pane is at an approval prompt, because
 // Enter would answer that prompt instead.
+// Opt-in switch: when on, the auto-listen module presses Enter for you
+// whenever mail arrives at a safe moment. Confirms turning it on (because it
+// really does press Enter) and re-renders so the 🎧 indicator updates.
+async function toggleAutoListen(termId, on) {
+  const found = S.findTerminal(termId);
+  if (!found) return;
+  if (on) {
+    const ok = await uiConfirm(
+      `Turn on auto-listen for "${found.meta.name}"?\n\n` +
+      'Whenever mail arrives and the pane looks safe to type into ' +
+      '(idle for a few seconds, no approval prompt), Termivin will type ' +
+      '`termivin recv --wait 60` AND press Enter. Use it for agents that ' +
+      'reliably return to a clean prompt — a shell that leaves half-typed ' +
+      'input around will submit it too.',
+      { title: 'Enable auto-listen', okLabel: 'Turn it on' }
+    );
+    if (!ok) return;
+  }
+  AutoListen.setAutoListen(termId, on);
+  renderAll();
+}
+
 export async function nudgeAgent(termId) {
   const found = S.findTerminal(termId);
   if (!found) return;
@@ -278,7 +338,7 @@ export async function nudgeAgent(termId) {
   openInCanvas(termId);
 }
 
-async function connectAgent(termId) {
+export async function connectAgent(termId) {
   const found = S.findTerminal(termId);
   if (!found) return;
   const { ws, meta } = found;
@@ -353,7 +413,7 @@ function startPaneRename(termId) {
   });
 }
 
-async function revealFolder(dir) {
+export async function revealFolder(dir) {
   const res = await window.termivin.openFolder(dir);
   if (!res.ok) await uiAlert(res.error, { title: 'Could not open folder' });
 }
@@ -397,6 +457,25 @@ function openPaneMenu(termId, anchor) {
         }
       });
     }
+    if (isAgentType(meta.type)) {
+      const on = AutoListen.isAutoListen(termId);
+      const label = on
+        ? '🎧  Auto-listen: ON — click to turn off'
+        : '🎧  Auto-listen for mail…';
+      add(label, () => toggleAutoListen(termId, !on));
+    }
+    if (!Sleep.isManager(meta)) {
+      add(meta.keepAwake ? '☀   Keep awake: ON — click to allow sleep' : '☀   Keep awake when minimized',
+        () => toggleKeepAwake(termId));
+    }
+    // A TermiAgent is a Claude Code terminal: its role rides on Claude Code's
+    // own launch flags.
+    if (meta.type === 'claude' || meta.role) {
+      menu.appendChild(el('div', 'pane-menu-sep'));
+      if (meta.type === 'claude' && meta.role !== 'manager') add('★   Make this the workspace manager', () => changeRole(termId, 'manager'));
+      if (meta.type === 'claude' && meta.role !== 'worker') add('⚒   Make this a worker', () => changeRole(termId, 'worker'));
+      if (meta.role) add('○   Remove its TermiAgent role', () => changeRole(termId, null));
+    }
   }
   menu.appendChild(el('div', 'pane-menu-sep'));
   const cwd = meta.cwd || window.termivin.homedir;
@@ -420,6 +499,58 @@ function openPaneMenu(termId, anchor) {
   window.addEventListener('mousedown', paneMenuOutside, true);
 }
 
+// Give a Claude Code terminal a TermiAgent role, or take it away. The role is
+// applied when the terminal starts (its session name, role prompt, permission
+// rules — and Remote Control for a manager), so a running one is restarted,
+// keeping its conversation.
+async function changeRole(termId, role) {
+  const found = S.findTerminal(termId);
+  if (!found) return;
+  const { meta, ws } = found;
+  const current = S.managerOf(ws);
+  const lines = [];
+  if (role === 'manager') {
+    lines.push(`"${meta.name}" becomes the manager of "${ws.name}": the one agent you talk to.`);
+    lines.push('It starts with the app, never sleeps, and has Remote Control on, so you reach it from the Claude app.');
+    if (current && current.id !== termId) {
+      lines.push(`"${current.name}" is the manager now and loses the role` +
+        (TM.isRunning(current.id) ? ' — it is restarted too, so its Remote Control goes off.' : '.'));
+    }
+  } else if (role === 'worker') {
+    lines.push(`"${meta.name}" becomes a worker of "${ws.name}": it owns ${shortPath(meta.cwd)} and takes its tasks from the manager.`);
+    if (!current || current.id === termId) lines.push('This workspace has no other manager yet — give one terminal that role too.');
+  } else {
+    lines.push(`"${meta.name}" becomes a plain terminal again.`);
+  }
+  const running = TM.isRunning(termId);
+  const adopts = role && !readPermissionMode(meta.command);
+  if (adopts) lines.push('Its permission mode is set to Auto, as agents run unattended.');
+  if (running) lines.push('It is restarted now to apply this. The conversation is kept.');
+  const ok = await uiConfirm(lines.join('\n\n'), {
+    title: role ? 'TermiAgent role' : 'Remove TermiAgent role',
+    okLabel: running ? 'Apply and restart' : 'Apply',
+  });
+  if (!ok) return;
+
+  S.setTerminalRole(termId, role);
+  if (adopts) {
+    meta.command = withPermissionMode(meta.command || typeInfo(meta.type).command, 'auto');
+    meta.restoreCommand = withPermissionMode(meta.restoreCommand || typeInfo(meta.type).restoreCommand, 'auto');
+    S.scheduleSave();
+  }
+  WsSync.syncSoon(ws.id);
+  renderAll();
+  // The terminal that was the manager still runs as one until it restarts.
+  if (role === 'manager' && current && current.id !== termId && TM.isRunning(current.id)) {
+    await restartTerminal(current.id);
+  }
+  if (running) await restartTerminal(termId);
+  else if (role === 'manager') {
+    await Sleep.startManagers();
+    renderAll();
+  }
+}
+
 // Restart in place with the resume command — e.g. to pick up a Claude Code
 // update without losing the conversation. Confirm only when something could
 // actually be lost or resumed wrongly.
@@ -432,9 +563,11 @@ async function restartTerminal(termId) {
   const st = TM.getStatus(termId);
   if (st === 'working') warnings.push('It is working right now — the current step will be interrupted.');
   if (st === 'approval') warnings.push('It is waiting for an approval — the prompt will be dismissed.');
+  // A known Claude session is resumed by its id (see spawnTerminal). Otherwise
   // `--continue` / `--last` resume the newest session in the folder, which
   // may belong to another running terminal in the same folder.
-  if (/--continue\b|\s-c\b|resume --last/.test(command)) {
+  await Sleep.refreshSession(termId);
+  if (!meta.claudeSessionId && /--continue\b|\s-c\b|resume --last/.test(command)) {
     const sibling = S.getState().workspaces.flatMap((w) => w.terminals).find((t) =>
       t.id !== termId && t.type === meta.type && TM.isRunning(t.id) &&
       (t.cwd || '').toLowerCase() === (meta.cwd || '').toLowerCase());
@@ -499,8 +632,21 @@ export function renderSidebar() {
     ren.title = 'Rename workspace';
     const del = el('button', 'ws-del', '×');
     del.title = 'Delete workspace';
+    // Kept in a folder (.termivin/, synced through git) — see ws-sync.js.
+    const sync = WsSync.getStatus(ws.id);
+    const trouble = ws.root && sync && sync.state !== 'ok';
+    const link = el('button', 'ws-link' + (ws.root ? ' linked' : '') + (trouble ? ' trouble' : ''), '⛓');
+    link.title = !ws.root
+      ? 'Keep this workspace in a folder (synced through git)…'
+      : trouble
+        ? `Workspace folder: ${ws.root} — ${sync.state === 'missing' ? 'not found on this computer' : 'sync failed'}`
+        : `Workspace folder: ${ws.root}`;
+    link.addEventListener('click', (e) => {
+      e.stopPropagation();
+      openWorkspaceMenu(ws.id, link);
+    });
 
-    item.append(name, badges, ren, del);
+    item.append(name, badges, link, ren, del);
     list.appendChild(item);
 
     const startRename = () => {
@@ -513,7 +659,7 @@ export function renderSidebar() {
     };
 
     item.addEventListener('click', (e) => {
-      if (e.target === del || e.target === ren) return;
+      if (e.target === del || e.target === ren || e.target === link) return;
       const wasHome = isHome();
       if (!wasHome && ws.id === S.getState().activeWorkspaceId) return; // keep DOM stable so dblclick-rename works
       S.getState().appView = 'ws';
@@ -597,6 +743,122 @@ export function renderSidebar() {
   }
 }
 
+// ------------------------------------------------- workspace in a folder
+// The ⛓ button of a workspace: link it to a folder, or look after the link.
+
+function openWorkspaceMenu(wsId, anchor) {
+  const reopening = paneMenuTermId === 'ws:' + wsId;
+  closePaneMenu();
+  if (reopening) return;
+  const ws = S.getWorkspace(wsId);
+  if (!ws) return;
+
+  const menu = el('div', 'pane-menu');
+  const add = (label, fn, cls) => {
+    const item = el('button', 'pane-menu-item' + (cls ? ' ' + cls : ''), label);
+    item.addEventListener('click', () => {
+      closePaneMenu();
+      fn();
+    });
+    menu.appendChild(item);
+  };
+
+  if (!ws.root) {
+    add('📁  Keep this workspace in a folder…', () => linkWorkspaceToFolder(wsId));
+  } else {
+    const where = el('div', 'pane-menu-note', shortPath(ws.root));
+    where.title = ws.root;
+    menu.appendChild(where);
+    const st = WsSync.getStatus(wsId);
+    if (st && st.state === 'missing') menu.appendChild(el('div', 'pane-menu-note warn', 'Folder not found on this computer'));
+    if (st && st.state === 'error') menu.appendChild(el('div', 'pane-menu-note warn', 'Sync failed: ' + (st.errors[0] || 'unknown error')));
+    if (st && st.state === 'ok' && st.errors.length) {
+      menu.appendChild(el('div', 'pane-menu-note warn', `${st.errors.length} file(s) could not be read: ${st.errors[0]}`));
+    }
+    if (st && st.state === 'ok' && st.missing && st.missing.length) {
+      menu.appendChild(el('div', 'pane-menu-note warn', 'Folder missing here for: ' + st.missing.join(', ')));
+    }
+    menu.appendChild(el('div', 'pane-menu-sep'));
+    add('⟳   Sync with the folder now', async () => {
+      await WsSync.syncNow(wsId);
+      renderAll();
+    });
+    add('📁  Open the workspace folder', () => revealFolder(ws.root));
+    add('✂   Stop keeping it in the folder', async () => {
+      const ok = await uiConfirm(
+        `Stop syncing "${ws.name}" with ${ws.root}?\n\nThe files in .termivin stay where they are, and the terminals stay here.`,
+        { title: 'Unlink workspace', okLabel: 'Stop syncing' });
+      if (ok) WsSync.unlink(wsId);
+    });
+  }
+
+  document.body.appendChild(menu);
+  paneMenuTermId = 'ws:' + wsId;
+  const r = anchor.getBoundingClientRect();
+  const w = menu.offsetWidth;
+  menu.style.left = Math.max(6, Math.min(r.left, window.innerWidth - w - 6)) + 'px';
+  menu.style.top = Math.min(r.bottom + 4, window.innerHeight - menu.offsetHeight - 6) + 'px';
+  paneMenuOutside = (e) => {
+    if (menu.contains(e.target) || e.target.closest('.ws-link')) return;
+    closePaneMenu();
+  };
+  window.addEventListener('mousedown', paneMenuOutside, true);
+}
+
+async function linkWorkspaceToFolder(wsId) {
+  const ws = S.getWorkspace(wsId);
+  if (!ws) return;
+  // Most often the folder is the repository the manager works in.
+  const manager = S.managerOf(ws);
+  const startAt = (manager && manager.cwd) || (ws.terminals[0] && ws.terminals[0].cwd) || '';
+  const root = await window.termivin.pickFolder(startAt);
+  if (!root) return;
+  try {
+    const found = await WsSync.peek(root);
+    const msg = found
+      ? `${root} already holds the workspace "${found.name}" with ${found.agents} agent(s).\n\n` +
+        `Link "${ws.name}" to it? Its agents are added here, this workspace's agents are added to the folder, ` +
+        `and this workspace takes the folder's name.`
+      : `Keep "${ws.name}" in ${root}?\n\n` +
+        'Termivin creates a .termivin folder there: the workspace\'s agents (one small file each), their knowledge base, ' +
+        'and the instructions and permission rules they start with. Commit it, and opening the folder on another ' +
+        'computer brings the same workspace back. Termivin never runs git itself.';
+    if (!(await uiConfirm(msg, { title: 'Keep workspace in a folder', okLabel: 'Link' }))) return;
+    await WsSync.link(wsId, root);
+    renderAll();
+    const running = ws.terminals.filter((t) => t.role && TM.isRunning(t.id));
+    if (running.length) {
+      await uiAlert(
+        `Linked. ${running.length} agent(s) are running with the old knowledge base and rules: ` +
+        'restart them (⋯ → Restart) to use the ones in the folder.', { title: 'Workspace linked' });
+    }
+  } catch (err) {
+    await uiAlert(String(err && err.message ? err.message : err), { title: 'Could not link the workspace' });
+  }
+}
+
+async function openWorkspaceFromFolder() {
+  const root = await window.termivin.pickFolder('');
+  if (!root) return;
+  try {
+    const found = await WsSync.peek(root);
+    if (!found) {
+      const ok = await uiConfirm(
+        `${root} holds no workspace yet (no .termivin folder).\n\nCreate a new workspace there?`,
+        { title: 'Open workspace from folder', okLabel: 'Create' });
+      if (!ok) return;
+    }
+    const name = root.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || 'Workspace';
+    const { ws } = await WsSync.openFolder(root, name);
+    S.getState().appView = 'ws';
+    S.setActiveWorkspace(ws.id);
+    renderAll();
+    autoRestoreWorkspace(ws.id);
+  } catch (err) {
+    await uiAlert(String(err && err.message ? err.message : err), { title: 'Could not open the workspace' });
+  }
+}
+
 function fillBadges(badges, ws) {
   const { approvals, running } = wsCounts(ws);
   badges.innerHTML = '';
@@ -625,7 +887,9 @@ export function renderHeader() {
     btn.classList.toggle('active', !home && ws && btn.dataset.view === ws.view);
   }
 
-  const anySaved = !home && ws && ws.terminals.some((t) => !t.external && !TM.isRunning(t.id));
+  // Minimized terminals that are not running are asleep — they start when
+  // opened, so they don't count here.
+  const anySaved = !home && ws && ws.terminals.some((t) => !t.external && !t.minimized && !TM.isRunning(t.id));
   $('#ws-restore-btn').classList.toggle('hidden', !ws || !anySaved);
   const anyOpen = !home && ws && ws.terminals.filter((t) => !t.minimized).length > 1;
   $('#arrange-btn').classList.toggle('hidden', !anyOpen);
@@ -702,6 +966,7 @@ export function renderTabs() {
     const info = typeInfo(t.external ? 'external' : t.type);
     const tab = el('div', 'tab' + (t.id === ws.activeTerminalId ? ' active' : '') + (t.minimized ? ' minimized' : ''));
     tab.dataset.termId = t.id;
+    if (Sleep.isAsleep(t)) tab.title = `${t.name} — asleep 💤, ${Sleep.startsOnOpen() ? 'starts when you open it' : 'open it and press Resume'}`;
     tab.draggable = true;
 
     const dot = el('span', 'dot st-' + TM.getStatus(t.id));
@@ -711,6 +976,8 @@ export function renderTabs() {
     const close = el('span', 'tab-close', '×');
     close.title = 'Close & remove terminal';
     tab.append(dot, icon, name, close);
+    const tag = t.external ? null : roleTag(t.role);
+    if (tag) tab.insertBefore(tag, close);
     bar.appendChild(tab);
 
     tab.addEventListener('click', (e) => {
@@ -783,17 +1050,19 @@ export function renderTabs() {
 }
 
 // Auto-restore: terminals still in the "saved" state (from a previous
-// session) spawn automatically when their workspace is opened. Terminals the
-// user stopped mid-session are "exited", not "saved", so they stay stopped.
+// session) spawn automatically when their workspace is opened — the ones on
+// screen; minimized terminals stay asleep until they are opened (sleep.js).
+// Terminals the user stopped mid-session are "exited", not "saved", so they
+// stay stopped.
 export async function autoRestoreWorkspace(wsId) {
   const ws = S.getWorkspace(wsId);
   if (!ws) return;
   const pending = ws.terminals.filter(
-    (t) => t.autoRestore && !t.external && TM.getStatus(t.id) === 'saved'
+    (t) => t.autoRestore && !t.external && TM.getStatus(t.id) === 'saved' && Sleep.restoresWithWorkspace(t)
   );
   if (!pending.length) return;
   for (const t of pending) {
-    if (TM.getStatus(t.id) === 'saved') {
+    if (TM.getStatus(t.id) === 'saved' && Sleep.restoresWithWorkspace(t)) {
       await TM.spawnTerminal(t, { useRestore: true });
     }
   }
@@ -920,18 +1189,22 @@ export function toggleFullscreen(termId) {
   S.scheduleSave();
   renderAll();
   TM.focusTerminal(termId);
+  wakeTerminal(termId);
 }
 
 // --------------------------------------------------------------- dock
 // Minimize rarely-watched terminals (dev servers, watchers…) into a compact
-// chip stack on the right edge of the canvas. They keep running — the chip
-// shows live status and pulses on approval prompts. Click a chip to restore.
+// chip stack on the right edge of the canvas. They keep running while they
+// work — the chip shows live status and pulses on approval prompts — and fall
+// asleep once they have finished and sat unused (sleep.js; 💤 on the chip).
+// Click a chip to restore (and wake) it.
 
 function minimizeTerminal(termId) {
   const found = S.findTerminal(termId);
   if (!found) return;
   found.meta.minimized = true;
   if (found.ws.fullscreenTerminalId === termId) found.ws.fullscreenTerminalId = null;
+  Sleep.noteMinimized(termId);
   S.scheduleSave();
   renderContent();
   renderTabs();
@@ -947,6 +1220,7 @@ function restoreMinimized(termId) {
   renderContent();
   renderTabs();
   TM.focusTerminal(termId);
+  wakeTerminal(termId);
 }
 
 let dragDockId = null; // dock chip currently being dragged
@@ -976,13 +1250,14 @@ function buildDockChip(t) {
   const st = TM.getStatus(t.id);
   const chip = el('div', 'dock-chip' + (st === 'approval' ? ' needs-approval' : ''));
   chip.dataset.termId = t.id;
-  chip.title = `${t.name} — click to restore · drag onto a group or another chip to group · right-click for options`;
   const head = el('div', 'dock-head');
   const dot = el('span', 'dot st-' + st);
   const icon = el('span', 'dock-icon', info.icon);
   icon.style.color = info.color;
   const name = el('span', 'dock-name', t.name);
-  head.append(dot, icon, name);
+  const zz = el('span', 'dock-sleep', '💤');
+  head.append(dot, icon, name, zz);
+  setDockSleep(chip, t);
   const preview = el('div', 'dock-preview');
   setDockPreview(preview, t);
   chip.append(head, preview);
@@ -1192,9 +1467,34 @@ function openDockChipMenu(termId, x, y) {
     });
   }
   menu.appendChild(el('div', 'pane-menu-sep'));
+  if (!meta.external) {
+    if (TM.isRunning(termId) && !Sleep.keepsAwake(meta) && meta.autoRestore !== false) {
+      add('💤  Sleep now', () => sleepNow(termId));
+    }
+    add(meta.keepAwake ? '☀   Keep awake: ON — click to allow sleep' : '☀   Keep awake (never sleep)',
+      () => toggleKeepAwake(termId));
+  }
   add('⊞   Restore', () => restoreMinimized(termId));
 
   placeFloatingMenu(menu, x, y);
+}
+
+// Free the memory of a minimized terminal right away. Asks first when that
+// would interrupt something (the agent is working or waiting at a prompt).
+async function sleepNow(termId) {
+  const found = S.findTerminal(termId);
+  if (!found) return;
+  const st = TM.getStatus(termId);
+  if (st === 'working' || st === 'approval') {
+    const ok = await uiConfirm(
+      `"${found.meta.name}" is ${st === 'working' ? 'still working' : 'waiting for an approval'}. ` +
+      'Put it to sleep anyway? The process ends now and resumes when you open the terminal.',
+      { title: 'Sleep now', okLabel: 'Sleep', danger: true });
+    if (!ok) return;
+  }
+  TM.sleepTerminal(termId);
+  renderDock();
+  renderHeader();
 }
 
 // Right-click menu on a group header: rename or dissolve the group.
@@ -1227,10 +1527,12 @@ function openDockGroupMenu(gname, x, y) {
     renderDock();
   });
   add('⊞   Restore all', () => {
-    for (const t of members()) t.minimized = false;
+    const list = members();
+    for (const t of list) t.minimized = false;
     S.scheduleSave();
     renderContent();
     renderTabs();
+    for (const t of list) wakeTerminal(t.id);
   });
   add('⏏   Ungroup', () => {
     for (const t of members()) t.dockGroup = null;
@@ -1252,6 +1554,17 @@ function placeFloatingMenu(menu, x, y) {
     closePaneMenu();
   };
   window.addEventListener('mousedown', paneMenuOutside, true);
+}
+
+// 💤 + tooltip for a chip whose terminal is asleep (or never sleeps).
+function setDockSleep(chip, t) {
+  const asleep = Sleep.isAsleep(t);
+  chip.classList.toggle('asleep', asleep);
+  const state = asleep
+    ? (Sleep.startsOnOpen() ? 'asleep — starts again when you open it' : 'not running — open it and press Resume')
+    : t.keepAwake ? 'kept awake' : null;
+  const title = `${t.name}${state ? ` (${state})` : ''} — click to restore · drag onto a group or another chip to group · right-click for options`;
+  if (chip.title !== title) chip.title = title;
 }
 
 function setDockPreview(previewEl, t) {
@@ -1277,6 +1590,7 @@ function updateDock() {
     const found = S.findTerminal(termId);
     const previewEl = chip.querySelector('.dock-preview');
     if (found && previewEl) setDockPreview(previewEl, found.meta);
+    if (found) setDockSleep(chip, found.meta);
   });
   // group headers: most urgent member status
   const ws = S.activeWorkspace();
@@ -1303,6 +1617,36 @@ export function updatePanes() {
     rt.pane.querySelector('.pane-bar .dot').className = 'dot st-' + st;
     const nameEl = rt.pane.querySelector('.pane-name');
     if (nameEl && nameEl.textContent !== t.name) nameEl.textContent = t.name;
+    // TermiAgent role tag, right after the name.
+    if (nameEl) {
+      const role = t.external ? null : t.role || null;
+      let tag = nameEl.parentElement.querySelector('.role-tag');
+      if (tag && tag.dataset.role !== (role || '')) {
+        tag.remove();
+        tag = null;
+      }
+      if (role && !tag) {
+        tag = roleTag(role);
+        if (tag) {
+          tag.dataset.role = role;
+          nameEl.parentElement.insertBefore(tag, nameEl.nextSibling);
+        }
+      }
+    }
+    // Auto-listen indicator on the pane bar — a small 🎧 that follows the
+    // name element. Purely visual; the toggle lives in the pane's ⋯ menu.
+    if (nameEl) {
+      let listenMark = nameEl.parentElement.querySelector('.pane-listen-mark');
+      if (t.autoListen) {
+        if (!listenMark) {
+          listenMark = el('span', 'pane-listen-mark', '🎧');
+          listenMark.title = 'Auto-listen for mail is on';
+          nameEl.parentElement.insertBefore(listenMark, nameEl.nextSibling);
+        }
+      } else if (listenMark) {
+        listenMark.remove();
+      }
+    }
 
     const overlay = rt.pane.querySelector('.pane-overlay');
     let want = null;
@@ -1341,9 +1685,11 @@ function buildOverlay(overlay, t, st) {
     mkBtn('Remove', 'btn-ghost btn-sm btn-danger-text', () => closeOrRemoveTerminal(t.id));
   } else if (st === 'saved') {
     box.appendChild(el('div', 'overlay-label', 'Not running'));
-    if (t.restoreCommand && t.savedTail && t.savedTail.length) {
+    // Resume = what an automatic restore does: the restore command (Claude:
+    // its own session) with the last screen replayed above it.
+    if ((t.savedTail && t.savedTail.length) || t.claudeSessionId) {
       mkBtn('↻ Resume', 'btn-primary btn-sm', () => startTerminal(t, true));
-      mkBtn('▶ Fresh start', 'btn-ghost btn-sm', () => startTerminal(t, false));
+      if (t.restoreCommand) mkBtn('▶ Fresh start', 'btn-ghost btn-sm', () => startTerminal(t, false));
     } else {
       mkBtn('▶ Start', 'btn-primary btn-sm', () => startTerminal(t, false));
     }
@@ -1897,8 +2243,8 @@ async function doConvert() {
   meta.type = kind === 'claude' ? 'claude' : 'shell';
   meta.shell = null;
   meta.cwd = cwd;
-  meta.command = kind === 'claude' ? 'claude --continue' : '';
-  meta.restoreCommand = kind === 'claude' ? 'claude --continue' : '';
+  meta.command = kind === 'claude' ? 'claude --model opus --continue' : '';
+  meta.restoreCommand = kind === 'claude' ? 'claude --model opus --continue' : '';
   meta.external = null;
   meta.autoRestore = true;
   S.scheduleSave();
@@ -2016,10 +2362,22 @@ export function updateLive() {
   updatePeek();
 }
 
+// sleep.js put these terminals to sleep (their panes are gone until opened).
+export function onTerminalsSlept() {
+  renderTabs();
+  renderDock();
+  renderHeader();
+  renderSidebarBadges();
+}
+
 export function onTerminalStatusChanged(termId) {
   const found = S.findTerminal(termId);
   if (!found) return;
   syncBusRoster();
+  // Give auto-listen a chance to fire a nudge that was deferred while this
+  // terminal was busy — mail queued five minutes ago finally gets picked up
+  // when the agent turns idle.
+  AutoListen.handleStatusChange(termId);
   renderSidebarBadges();
   const ws = S.activeWorkspace();
   if (ws && found.ws.id === ws.id) {
@@ -2057,9 +2415,18 @@ export function setupModal() {
     $('#nt-command').value = info.command || '';
     $('#nt-restore').value = info.restoreCommand || '';
     modeSel.value = '';
+    $('#nt-role').value = '';
     syncModeRow(typeSel.value);
   };
   typeSel.addEventListener('change', applyPreset);
+
+  // An agent works unattended: picking a role moves "ask each time" to Auto.
+  $('#nt-role').addEventListener('change', () => {
+    if ($('#nt-role').value && !modeSel.value) {
+      modeSel.value = 'auto';
+      modeSel.dispatchEvent(new Event('change'));
+    }
+  });
 
   // The mode drives the two command fields rather than being stored separately:
   // the flag then travels with the command through save/restore and clone, with
@@ -2096,6 +2463,15 @@ export function setupModal() {
 // any other type.
 function syncModeRow(type) {
   $('#nt-mode-row').classList.toggle('hidden', !supportsPermissionMode(type));
+  // A TermiAgent is a Claude Code terminal (its role rides on Claude Code's
+  // own flags), and a workspace has one manager.
+  $('#nt-role-row').classList.toggle('hidden', type !== 'claude');
+  const manager = S.managerOf(S.activeWorkspace());
+  const opt = $('#nt-role').querySelector('option[value="manager"]');
+  opt.disabled = !!manager;
+  opt.textContent = manager
+    ? `Manager — "${manager.name}" already is (change it from a terminal's ⋯ menu)`
+    : 'Manager — the one agent you talk to; it runs the workers';
 }
 
 // prefill: clone flow — seed the fields from an existing terminal instead of
@@ -2118,6 +2494,7 @@ export function openModal(prefill = null) {
   $('#nt-cwd').value = (prefill && prefill.cwd) || lastUsedCwd || window.termivin.homedir;
   $('#nt-autorestore').checked = prefill ? prefill.autoRestore !== false : true;
   $('#nt-mode').value = readPermissionMode($('#nt-command').value);
+  $('#nt-role').value = '';
   syncModeRow(type);
   $('#nt-name').focus();
 }
@@ -2137,6 +2514,8 @@ async function createFromModal() {
   const name = $('#nt-name').value.trim() || $('#nt-name').placeholder;
   const cwd = $('#nt-cwd').value.trim() || window.termivin.homedir;
   lastUsedCwd = cwd;
+  let role = type === 'claude' ? $('#nt-role').value || null : null;
+  if (role === 'manager' && S.managerOf(ws)) role = null;
 
   const meta = S.addTerminal(ws.id, {
     name,
@@ -2146,10 +2525,12 @@ async function createFromModal() {
     command: $('#nt-command').value.trim(),
     restoreCommand: $('#nt-restore').value.trim(),
     autoRestore: $('#nt-autorestore').checked,
+    role,
   });
   closeModal();
   ws.view = 'canvas';
   await TM.spawnTerminal(meta, { useRestore: false });
+  if (role) WsSync.syncSoon(ws.id);
   renderAll();
   TM.focusTerminal(meta.id);
 }
@@ -2199,15 +2580,192 @@ function renderThemeList() {
   }
 }
 
+// --- Settings → Remote (relay + phone pairing) ----------------------------
+
+let remoteInfo = { state: 'disabled' };
+let pairTtlTimer = null;
+
+const REMOTE_STATE_TEXT = {
+  online: 'Online — phones can reach this PC',
+  connecting: 'Connecting to the relay…',
+  offline: 'Relay unreachable — retrying',
+  error: 'Relay refused this PC',
+  disabled: 'Not connected',
+};
+
+function renderRemote() {
+  const info = remoteInfo || { state: 'disabled' };
+  const enrolled = !!info.hostId;
+  const stateCls = enrolled ? info.state : 'disabled';
+  for (const dot of document.querySelectorAll('#remote-status .remote-dot, #remote-tab-dot')) {
+    dot.className = 'remote-dot ' + stateCls;
+  }
+  $('#remote-status .remote-status-text').textContent = enrolled
+    ? (REMOTE_STATE_TEXT[info.state] || info.state) + (info.error ? ` (${info.error})` : '')
+    : 'Not set up';
+  $('#remote-setup').classList.toggle('hidden', enrolled);
+  $('#remote-manage').classList.toggle('hidden', !enrolled);
+  if (enrolled) {
+    $('#remote-url-view').textContent = info.url;
+    $('#remote-name-view').textContent = info.name || '';
+    $('#remote-enabled').checked = info.enabled;
+  }
+}
+
+async function refreshRemoteDevices() {
+  const box = $('#remote-devices');
+  if (!remoteInfo.hostId) return;
+  if (remoteInfo.state !== 'online') {
+    box.replaceChildren(el('div', 'settings-note', 'Connect to the relay to see paired phones.'));
+    return;
+  }
+  const res = await window.termivin.remoteDevices();
+  renderRemoteDevices(res.items || []);
+}
+
+function renderRemoteDevices(items) {
+  const box = $('#remote-devices');
+  if (!items.length) {
+    box.replaceChildren(el('div', 'settings-note', 'No phones paired yet.'));
+    return;
+  }
+  box.replaceChildren(...items.map((d) => {
+    const row = el('div', 'remote-device');
+    const dot = el('span', 'remote-dot' + (d.online ? ' online' : ''));
+    const seen = d.lastSeen ? new Date(d.lastSeen).toLocaleString() : 'never';
+    const revoke = el('button', 'btn btn-ghost btn-sm btn-danger-text', 'Revoke');
+    revoke.addEventListener('click', async () => {
+      if (!(await uiConfirm(`Revoke "${d.name}"? It is disconnected immediately and has to be paired again.`,
+        { title: 'Revoke phone', okLabel: 'Revoke', danger: true }))) return;
+      const res = await window.termivin.remoteRevoke(d.deviceId);
+      renderRemoteDevices(res.items || []);
+    });
+    row.append(dot, el('span', null, d.name), el('span', 'remote-device-meta', `${d.platform || ''} · ${(d.scopes || []).join(', ')} · seen ${seen}`), revoke);
+    return row;
+  }));
+}
+
+function setupRemoteSettings() {
+  if (!window.termivin.remoteStatus) return;
+  window.termivin.remoteStatus().then((info) => {
+    remoteInfo = info;
+    renderRemote();
+  });
+  window.termivin.onRemoteState((info) => {
+    const wasOnline = remoteInfo.state === 'online';
+    remoteInfo = info;
+    renderRemote();
+    if (info.state === 'online' && !wasOnline) refreshRemoteDevices();
+  });
+
+  $('#remote-connect').addEventListener('click', async () => {
+    const url = $('#remote-url').value.trim();
+    const code = $('#remote-code').value.trim();
+    const err = $('#remote-setup-error');
+    err.textContent = '';
+    if (!url || !code) {
+      err.textContent = 'Both the relay URL and the enrollment code are needed.';
+      return;
+    }
+    const btn = $('#remote-connect');
+    btn.disabled = true;
+    try {
+      const res = await window.termivin.remoteEnroll({ url, code });
+      if (!res.ok) err.textContent = res.error;
+      else {
+        remoteInfo = res.info;
+        $('#remote-code').value = '';
+        renderRemote();
+      }
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  $('#remote-enabled').addEventListener('change', async (e) => {
+    remoteInfo = await window.termivin.remoteEnable(e.target.checked);
+    renderRemote();
+  });
+
+  $('#remote-forget').addEventListener('click', async () => {
+    if (!(await uiConfirm('Disconnect and forget this relay? Paired phones stop reaching this PC; to come back you need a new enrollment code.',
+      { title: 'Forget relay', okLabel: 'Forget', danger: true }))) return;
+    remoteInfo = await window.termivin.remoteForget();
+    $('#remote-pair-box').classList.add('hidden');
+    renderRemote();
+  });
+
+  $('#remote-pair').addEventListener('click', async () => {
+    const err = $('#remote-pair-error');
+    err.textContent = '';
+    const res = await window.termivin.remotePair({ url: $('#remote-phone-url').value.trim() || undefined });
+    if (!res.ok) {
+      err.textContent = res.error;
+      return;
+    }
+    $('#remote-qr').src = res.qr;
+    $('#remote-pair-text').value = res.text;
+    $('#remote-pair-box').classList.remove('hidden');
+    clearInterval(pairTtlTimer);
+    const tick = () => {
+      const left = Math.max(0, res.expiresAt - Date.now());
+      $('#remote-pair-ttl').textContent = `${Math.floor(left / 60000)}:${String(Math.floor(left / 1000) % 60).padStart(2, '0')}`;
+      if (!left) {
+        clearInterval(pairTtlTimer);
+        $('#remote-pair-box').classList.add('hidden');
+      }
+    };
+    tick();
+    pairTtlTimer = setInterval(tick, 1000);
+    // A phone that pairs shows up in the list right away.
+    setTimeout(refreshRemoteDevices, 1500);
+  });
+
+  $('#remote-pair-copy').addEventListener('click', () => {
+    window.termivin.clipboardWrite($('#remote-pair-text').value);
+    const btn = $('#remote-pair-copy');
+    btn.textContent = 'Copied ✓';
+    setTimeout(() => { btn.textContent = 'Copy code'; }, 1500);
+  });
+}
+
+function showSettingsPane(name) {
+  for (const t of document.querySelectorAll('.settings-tab')) t.classList.toggle('active', t.dataset.pane === name);
+  for (const p of document.querySelectorAll('.settings-pane')) p.classList.toggle('hidden', p.dataset.pane !== name);
+  if (name === 'remote') refreshRemoteDevices();
+}
+
 function setupSettings() {
   const overlay = $('#settings-overlay');
+  setupRemoteSettings();
+  for (const t of document.querySelectorAll('.settings-tab')) {
+    t.addEventListener('click', () => showSettingsPane(t.dataset.pane));
+  }
   $('#settings-btn').addEventListener('click', () => {
     renderThemeList();
+    const min = S.getState().sleepAfterMin;
+    $('#set-sleep-min').value = Number.isFinite(min) ? min : Sleep.DEFAULT_SLEEP_MIN;
+    $('#set-autostart').checked = Sleep.startsOnOpen();
     overlay.classList.remove('hidden');
     syncExternalRects();
   });
+  $('#set-autostart').addEventListener('change', (e) => {
+    S.getState().autoStartOnOpen = !!e.target.checked;
+    S.scheduleSave();
+    renderDock();
+    renderTabs();
+  });
+  $('#set-sleep-min').addEventListener('change', (e) => {
+    const v = Math.round(Number(e.target.value));
+    const min = Number.isFinite(v) ? Math.max(0, Math.min(1440, v)) : Sleep.DEFAULT_SLEEP_MIN;
+    e.target.value = min;
+    S.getState().sleepAfterMin = min;
+    S.scheduleSave();
+  });
   const close = () => {
     overlay.classList.add('hidden');
+    clearInterval(pairTtlTimer);
+    $('#remote-pair-box').classList.add('hidden');
     syncExternalRects();
   };
   $('#settings-close').addEventListener('click', close);
@@ -2242,6 +2800,8 @@ export function openInCanvas(termId) {
   S.scheduleSave();
   renderAll();
   TM.focusTerminal(termId);
+  wakeTerminal(termId);
+  autoRestoreWorkspace(found.ws.id); // first visit of that workspace, as switchWorkspace does
 }
 
 export function setupChrome() {
@@ -2254,13 +2814,63 @@ export function setupChrome() {
     uiConfirm,
     uiAlert,
     nudgeAgent,
+    connectAgent,
+    revealFolder,
+    // Wrapped action helpers so the dashboard can act on a terminal without
+    // needing to reach into TM/state itself — same behaviour as the pane menu.
+    stopTerm: async (termId) => {
+      const found = S.findTerminal(termId);
+      if (!found) return;
+      if (!TM.isRunning(termId)) return;
+      const ok = await uiConfirm(
+        `Stop the process in "${found.meta.name}"? The terminal stays in the workspace.`,
+        { title: 'Stop process', okLabel: 'Stop', danger: true });
+      if (!ok) return;
+      TM.stopTerminal(termId);
+      renderAll();
+    },
+    restartTerm: async (termId) => {
+      const found = S.findTerminal(termId);
+      if (!found || found.meta.external) return;
+      // Running: in place, keeping its own session (asks when work would be lost).
+      if (TM.isRunning(termId)) await restartTerminal(termId);
+      else await TM.spawnTerminal(found.meta, { useRestore: true });
+      renderAll();
+    },
+    removeTerm: closeOrRemoveTerminal,
+    toggleAutoListen,
+    // Silent setter used by the bulk "auto-listen on N" button — the bulk
+    // dialog already asked the user once, so we skip the per-terminal confirm.
+    setAutoListen: (termId, on) => AutoListen.setAutoListen(termId, on),
+    isAutoListen: AutoListen.isAutoListen,
+    renameTerm: async (termId) => {
+      const found = S.findTerminal(termId);
+      if (!found) return;
+      const name = await uiPrompt('New name:', {
+        title: 'Rename terminal', okLabel: 'Rename', initial: found.meta.name,
+      });
+      if (!name) return;
+      S.renameTerminal(termId, name);
+      renderAll();
+    },
   };
   initWorkspaceDashboard(uiHooks);
   initHome(uiHooks);
   onBusEvent((evt) => {
     pulseWorkspaceMap(evt);
     pulseHomeMap(evt);
+    AutoListen.handleBusEvent(evt);
   });
+  // Seed auto-listen's "wants nudge" set from the server's pending counts on
+  // boot — the server's log replay populates the pending queues silently, so
+  // without this, mail queued while the app was closed sits there until the
+  // next new arrival wakes the nudge machinery.
+  setTimeout(async () => {
+    try {
+      const stats = await window.termivin.busStats();
+      AutoListen.seedFromStats(stats.agents);
+    } catch {}
+  }, 800);
 
   $('#home-item').addEventListener('click', () => {
     S.getState().appView = 'home';
@@ -2282,6 +2892,8 @@ export function setupChrome() {
     }
   });
 
+  $('#open-workspace-btn').addEventListener('click', openWorkspaceFromFolder);
+
   for (const btn of document.querySelectorAll('#view-toggle .seg-btn')) {
     btn.addEventListener('click', () => {
       const ws = S.activeWorkspace();
@@ -2298,7 +2910,7 @@ export function setupChrome() {
     const ws = S.activeWorkspace();
     if (!ws) return;
     for (const t of ws.terminals) {
-      if (!t.external && !TM.isRunning(t.id)) {
+      if (!t.external && !t.minimized && !TM.isRunning(t.id)) {
         await TM.spawnTerminal(t, { useRestore: true });
       }
     }

@@ -3,15 +3,67 @@
 All notable changes to Termivin are documented here.
 Format loosely follows [Keep a Changelog](https://keepachangelog.com/); versions follow [SemVer](https://semver.org/).
 
-## [Unreleased]
+## [0.7.0] — 2026-12-15
+
+A workspace can now be run by one agent: you talk to a manager, it runs the other terminals. And a workspace can live in a folder of a repository, so it follows you to another computer through git.
 
 ### Added
 
+- **TermiAgents: a manager and its workers.** A Claude Code terminal can be given a role — in the new-terminal dialog, or ⋯ → *Make this the workspace manager / a worker*. A terminal with a role starts with a session name other sessions can address, its role instructions (`--append-system-prompt-file`), a set of permission rules (`--settings`) and the workspace's knowledge base (`--add-dir`). The manager hands out tasks with Claude Code's own cross-session messages and is told when a worker is done; nothing new is invented for that. One manager per workspace; tabs and panes show the role.
+- **The manager is always there.** It starts with the app — every workspace's, not only the open one — never falls asleep, and starts with Claude Code's Remote Control, so the conversation with it continues in the Claude app. Workers keep the rule from 0.6.1: nothing starts by itself. The manager starts one when it needs it (`termivin wake`).
+- **The manager can open terminals** — `termivin spawn --cwd <folder>`. One worker per repository or folder: asked again for the same place, Termivin returns the worker that is already there (and starts it) instead of a second one. Three new workers per conversation are free; a fourth needs `termivin spawn-extra`, which Claude Code asks you about first.
+- **A worker's permission prompt reaches you through the manager.** Termivin tells the manager a worker is waiting; `termivin approvals` shows the question, and `termivin approve` / `termivin allow` answer it — both behind a rule that makes Claude Code ask **you**, in the manager's session, every time. Termivin refuses an answer whose quoted question is not the one on the worker's screen, and types nothing into a terminal whose agent has exited.
+- **A workspace in a folder (⛓ / 📂).** *Keep this workspace in a folder* writes `.termivin/` there: `workspace.yml`, one file per agent (name, role, type, folder relative to the workspace, the repository's remote), the knowledge base, the role instructions and the permission rules — all plain text, no absolute paths, nothing machine-specific. Commit it; on another computer *Open a workspace from a folder* brings the same agents back. Changes go both ways: what you change in the app is written to the files, what a `git pull` changes shows up in the app (the folder wins when both changed). A new agent arrives as a terminal that is not started; before closing a terminal whose file disappeared, Termivin asks. Termivin never runs git. Window layout, running state and Claude Code's conversations stay on each computer — which is why the manager keeps a hand-off note in the knowledge base.
+- `docs/TERMIAGENT.md`: how it fits together, who approves what, and what is not done yet.
+
+### Changed
+
+- **Inside a Termivin terminal, `termivin` is the running app's own command** (when Termivin runs from npm or from source): its folder comes first in the terminal's `PATH`, so an older global install can no longer answer for a newer app.
+- **An unknown command is an error.** A mistyped command (`termivin wrokers`) used to start or focus the app; it now says the command is unknown. Options are still passed on to Electron.
+
+### Known limits
+
+- Only Claude Code terminals can have a role. A manager whose Claude Code exits is not restarted by the app. Both computers need the same folder layout around a linked workspace. The approval gate is Claude Code's `ask` rule — a guard against an agent running away, not a security boundary between processes of the same user.
+
+## [0.6.1] — 2026-10-19
+
+### Changed
+
+- **Nothing starts by itself after a restart.** Opening a workspace no longer launches its terminals — not even the ones on screen: each shows **↻ Resume** (the restore command, Claude Code in its own session, with the last screen replayed) until you press it, or press **↻ Restore all** in the header. Opening a minimized terminal no longer starts it either. The previous behaviour is one checkbox away: ⚙ Settings → **Terminals** → *Start terminals when a workspace opens*. A message from the phone still starts the terminal it is sent to.
+
+### Fixed
+
+- **`termivin update` works while Termivin is open.** It used to run `npm install -g` straight away — on Windows the running app holds its files, so npm failed half-way (EBUSY/EPERM) and could leave a broken install. Now it waits until you close Termivin, installs, and reopens it with the same profile; typed into a Termivin terminal (which closing the app ends), a detached helper does it after the app has quit. It also no longer "updates" to an older published version.
+- A stopped shell that has a saved screen but no restore command offered only *▶ Start*, which dropped the replay of its last screen; it now offers **↻ Resume** like every other terminal with a history.
+
+## [0.6.0] — 2026-10-12
+
+Terminals you are not looking at stop costing memory, the phone app arrives (self-hosted relay + Flutter app), and Claude Code terminals resume their own conversation instead of the newest one in the folder.
+
+### Added
+
+- **Sleeping terminals.** An idle Claude Code session still holds a few hundred MB, and a restart used to bring every terminal of a workspace back at once. Now only the terminals on screen are restored; minimized ones stay asleep (💤 on the dock chip) and start when you open them — from the dock, a dashboard, the home map, a peek, or a phone message. A minimized terminal keeps running while it works; once it has finished (the agent idle at its prompt, no command running in the shell — a quiet dev server keeps it awake) and nothing has happened in it for 30 minutes, it falls asleep: the last screen is kept and opening it resumes it like after a restart. Set the delay (or 0 = never) in ⚙ Settings → **Terminals**; exempt a terminal with ⋯ → *Keep awake*; the dock chip's right-click menu has *Sleep now*. Agents with Auto-listen on never sleep. On the phone an asleep agent shows "asleep · a message wakes it", and a message to it starts it and is typed once its prompt is up.
+- **Claude Code terminals resume their own session.** `claude --continue` picks the newest session in the folder — another terminal's when several Claude terminals share a project, so a restore could open the wrong conversation in two places. Termivin now reads each terminal's session id from Claude Code's process registry (`~/.claude/sessions/<pid>.json`, matched through the terminal's process tree) and restores, restarts and wakes it with `--resume <id>`. When the id is unknown it falls back to `--continue` as before.
+- **Remote: phone app + self-hosted relay.** `server/` is a Docker-packaged relay (Node, SQLite, optional Caddy TLS and FCM push) that Termivin connects *out* to — no port is opened on the PC. `mobile/` is a Flutter app for Android and iOS with an Inbox (approvals, unanswered asks, crashes), a chat view (workspace groups, one character per terminal, messages typed into idle agents or left as bus mail, one summary message per finished task instead of every step — live progress while the agent works), live terminal views with quick keys, and terminal lifecycle control. Pair from ⚙ Settings → **Remote** with a QR code. PCs authenticate with an Ed25519 key, phones with rotating refresh tokens; per-phone scopes, revocation and an audit log. See `docs/REMOTE.md`.
+- **Images in the phone chat.** Agents can show you a screenshot with `termivin send owner --image shot.png "caption"`, and 📎 in any chat captures the PC screen. Images are checked by content (only real images leave the PC), downsized to 1600 px, stored on the PC and fetched in chunks through the relay; tap one for a full-screen, zoomable view.
+- **The human is on the agent bus.** Agents reach you with `termivin send owner "…"`; you can message an agent, a whole workspace or a topic from the phone.
+- **Session hub in the main process**: every PTY also feeds a headless terminal there (screen, status, prompt detection, a one-line summary, a sequence-numbered ring buffer), so remote viewers see exactly what is on screen and can resume after a dropped connection.
+- `docs/EXTERNAL-AGENTS.md`: research and a proposed design for letting agents outside Termivin connect in (A2A v1.0 + MCP on the relay, with first-contact quarantine).
 - **Restart a terminal in place, keeping its session.** Pane ⋯ → *Restart (keep session)* stops the process and starts it again with the terminal's restore command — `claude --continue` / `codex resume --last`, with the permission mode kept — while the old output stays on screen. Handy after updating Claude Code: the conversation picks up where it was, now on the new binary. It asks first only when something would be lost (the agent is mid-step or an approval is pending) or when another running terminal shares the folder, since `--continue` resumes the newest session there.
 - **CI on every push and pull request** — Windows, macOS and Linux run the syntax/packaging checks, new unit tests for `state.js` and approval detection, and the agent-bus suite.
 
 ### Fixed
 
+- **Reloading the window no longer leaves terminal processes running unseen.** A renderer reload starts its terminals afresh; the processes of the previous page are now ended instead of lingering until the app quits.
+- **Packaging:** `electron-builder --win` works again — it no longer tries to compile node-pty (its N-API prebuilds already fit every Electron, and the source build of winpty fails on Windows) — and packaged apps no longer carry a second, unused copy of Electron (the Windows installer drops from 210 to 111 MB).
+- **Dashboard *Restart*** restarts in place, keeping the session (it used to stop the terminal and start it again with its scrollback replayed).
+- `npm test` now runs the Auto-listen suite, which also works on Windows now (it imported a file path instead of a file URL); the features suite expects the `--model opus` startup command.
+- **Numbered lists no longer look like permission prompts.** A plan in an agent's answer ("1. Run the migration / 2. …") above its idle input box was flagged as waiting for approval — and Approve would press Enter into the input box. A menu now needs a selection marker and has to sit at the end of the screen.
+- **Claude Code's folder-trust dialog is recognised** (an unnumbered arrow-key list with "No" preselected); Approve picks the yes option instead of pressing Enter on the preselected "No".
+- **Prompts no longer flicker or re-notify** while they are redrawn; a notification fires once per prompt.
+- **Resume / restart of a Claude terminal that never had a conversation** no longer dies with "No conversation found to continue" — it starts a fresh session there.
+- **Terminals don't inherit a surrounding Claude Code session.** When Termivin was started from inside Claude Code, `claude` in its terminals thought it was a child session and stopped saving its transcript.
+- **Per-terminal agent-bus tokens**: one agent can no longer read another's mail or send in its name by changing a header, and `bus.json` no longer holds a secret.
 - **Restarting or reloading could mark a live terminal as exited.** A killed process reports its exit asynchronously; when a new process had already taken over the same terminal id, the old one's exit removed the new one from the PTY table and told the renderer it had died — input went nowhere and the new shell was orphaned. PTY events now only count when they come from the process currently registered under the id.
 - **Links in terminal output open in your browser**, not inside the app window — and the window no longer navigates anywhere but its own page (a dropped URL or a link could previously load a page with the app's privileged bridge attached).
 - **Deleting a workspace hands attached windows back to the desktop** instead of leaving them stuck inside Termivin.
@@ -19,6 +71,15 @@ Format loosely follows [Keep a Changelog](https://keepachangelog.com/); versions
 - **A corrupt state file no longer wipes your workspaces.** Saves are fsynced and retried when Windows briefly locks the file; a backup is kept, an unreadable file is set aside (`termivin-state.json.corrupt-<time>`) and the backup loaded instead of starting empty.
 - **The Win32 helper can no longer crash the app** when it dies mid-call.
 - **Agent bus:** `ttl` actually limits hops now (0 was read as "default"); control characters are stripped from messages so one agent cannot inject terminal escape sequences into another; `topics.json`/`profiles.json` are written atomically; renamed terminals are visible to `who`/`send` immediately; `termivin send --ask <to> <text>` no longer drops the recipient.
+
+## [0.5.0] — 2026-09-07
+
+Managing a workspace full of agents becomes practical: the Terminals card doubles as a manager, and an opt-in Auto-listen mode ends the "agent goes deaf after a minute" story by pressing Enter on `termivin recv` for you when a nudge is safe to type.
+
+### Added
+
+- **Agent management inside the Terminals card.** A workspace grows to a dozen agents fast — the compact per-terminal list stops being enough. The Terminals card now carries a search box (matches both name and role), a row of status chips (All / Working / Idle / Approval / Off bus / Exited / Saved), and a per-row `⋯` menu with the same actions the pane's own `⋯` menu offers plus the dashboard-native ones — **Open in canvas, Rename, Push, Connect, Restart, Stop, Open folder, Remove**. Below the list a bulk-action strip surfaces the common one-clicks: **⚡ Restore all saved**, **📬 Push all with unread mail**, **🔗 Connect all off-bus**. Every bulk button is behind a confirm dialog, and the button only appears when its target set is non-empty. The count next to the card title shows "N of M" when a filter is active.
+- **Auto-listen mode — a per-agent opt-in that keeps agents from going deaf.** The agent CLIs have no event loop between turns, so `termivin recv --wait 60` returns and the agent has to remember to call it again; in practice a few minutes in, they forget. Turn Auto-listen on for an agent (pane `⋯` menu → *🎧 Auto-listen for mail…* or the same item on the dashboard row menu, both behind a confirm because this is the one place we press Enter for you) and Termivin types `termivin recv --wait 60` **followed by Enter** into the pane whenever mail arrives, provided every guard passes: the terminal is an agent CLI, is running, is idle (not working, not at an approval prompt), has been quiet for at least 8 s, and hasn't been nudged in the last 30 s. Bursty mail collapses into a single nudge — five messages in 400 ms fire one recv, since the first one drains all five. Mail that arrives while the agent is busy waits: as soon as the terminal turns idle, the nudge fires. A small 🎧 badge on the pane header and dashboard row shows when Auto-listen is on; a bulk **🎧 Auto-listen on N** button in the Terminals card turns it on across every eligible agent at once.
 
 ## [0.4.0] — 2026-09-01
 

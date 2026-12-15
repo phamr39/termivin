@@ -6,6 +6,7 @@
 import { defaultShell, detectApproval, approvalKeys, typeInfo, isAgentType } from './presets.js';
 import { findTerminal, scheduleSave, getState } from './state.js';
 import { themeInfo } from './themes.js';
+import { isClaudeCommand, sessionName, withRoleFlags } from '../shared/agent-launch.js';
 
 const runtimes = new Map(); // termId -> rt
 const listeners = new Set(); // status-change subscribers
@@ -89,6 +90,7 @@ export function ensureRuntime(meta) {
     attached: false,
     exitCode: null,
     lastDataAt: 0,
+    lastInputAt: 0,
     approval: null,
     checkTimer: null,
     protectScrollbackUntil: 0,
@@ -117,6 +119,7 @@ export function ensureRuntime(meta) {
     rt.fit = fit;
 
     xterm.onData((data) => {
+      rt.lastInputAt = Date.now();
       if (rt.running) window.termivin.ptyWrite(meta.id, data);
     });
     xterm.onResize(({ cols, rows }) => {
@@ -205,13 +208,17 @@ export function initPtyEvents() {
       data = data.replace(/\x1b\[3J/g, '');
     }
     rt.xterm.write(data);
-    rt.lastDataAt = Date.now();
-    if (rt.approval) {
-      rt.approval = null;
-      emit(termId);
-    }
+    const now = Date.now();
+    rt.lastDataAt = now;
+    // Re-check once output settles. A prompt stays flagged while it is still
+    // on screen (status-line redraws and echoes no longer make it flicker);
+    // the max-wait keeps a constantly redrawing spinner from starving it.
+    if (!rt.checkTimer) rt.checkDeadline = now + 2500;
     clearTimeout(rt.checkTimer);
-    rt.checkTimer = setTimeout(() => checkApproval(termId), 700);
+    rt.checkTimer = setTimeout(() => {
+      rt.checkTimer = null;
+      checkApproval(termId);
+    }, Math.max(0, Math.min(700, rt.checkDeadline - now)));
   });
 
   window.termivin.onPtyExit((termId, code) => {
@@ -231,11 +238,20 @@ function checkApproval(termId) {
   if (!rt || !rt.running || !rt.xterm) return;
   const lines = readTail(rt, 30);
   const found = detectApproval(lines);
-  if (found) {
-    rt.approval = found;
-    emit(termId);
-    maybeNotify(termId);
+  if (!found) {
+    rt.answeredHash = null;
+    if (rt.approval) {
+      rt.approval = null;
+      emit(termId);
+    }
+    return;
   }
+  // Just answered, and the CLI has not redrawn yet — not a new prompt.
+  if (found.hash === rt.answeredHash) return;
+  if (rt.approval && rt.approval.hash === found.hash) return; // unchanged
+  rt.approval = found;
+  emit(termId);
+  maybeNotify(termId);
 }
 
 function maybeNotify(termId) {
@@ -278,16 +294,83 @@ export async function spawnTerminal(meta, { useRestore = false, replay = useRest
   // Size the terminal to its pane BEFORE spawning the PTY. Panes keep their
   // layout even when hidden, so fit() works here — and it avoids a post-spawn
   // resize, which makes ConPTY repaint the viewport (wiping the replay).
+  // A pane that was never on screen (its workspace has not been opened yet —
+  // a manager started with the app, a worker opened by its manager) has no
+  // size of its own yet: give it its saved one first.
+  if (!rt.pane.style.width && meta.layout) {
+    rt.pane.style.left = meta.layout.x + 'px';
+    rt.pane.style.top = meta.layout.y + 'px';
+    rt.pane.style.width = meta.layout.w + 'px';
+    rt.pane.style.height = meta.layout.h + 'px';
+  }
   try { rt.fit.fit(); } catch {}
 
   const shell = meta.shell || defaultShell();
-  const command = commandOverride ?? (useRestore ? (meta.restoreCommand || meta.command) : meta.command);
+  let command = commandOverride ?? (useRestore ? (meta.restoreCommand || meta.command) : meta.command);
 
+  // Claimed before any await, so a second call cannot spawn twice.
   rt.running = true;
   rt.everStarted = true;
   rt.exitCode = null;
   rt.approval = null;
   rt.lastDataAt = Date.now();
+
+  const continues = /\bclaude\b.*(--continue|\s-c\b)/.test(command || '');
+  if (continues && window.termivin.claudeHasSession) {
+    const sid = meta.claudeSessionId;
+    if (sid && (await window.termivin.claudeHasSession(meta.cwd, sid))) {
+      // This terminal's own conversation (remembered by sleep.js) — not
+      // `--continue`'s newest one in the folder, which belongs to another
+      // terminal when several share it.
+      command = command.replace(/\s+(--continue|-c)\b/, ' --resume ' + sid);
+    } else if (sid || !(await window.termivin.claudeHasSession(meta.cwd))) {
+      // Its session never got a message, or the folder has no session at all
+      // (`--continue` would exit with "No conversation found") — start fresh.
+      command = command.replace(/\s+(--continue|-c)\b/, '');
+    }
+  } else if (meta.claudeSessionId && /\bclaude\b/.test(command || '') && !/--resume\b/.test(command)) {
+    // A fresh Claude session: forget the old one until the new one is known.
+    meta.claudeSessionId = null;
+    scheduleSave();
+  }
+  if (runtimes.get(meta.id) !== rt) return { ok: false, error: 'terminal closed' };
+
+  // A TermiAgent (manager or worker) is Claude Code plus its role's launch
+  // flags: session name, role prompt, permission rules, the knowledge base —
+  // and Remote Control for a manager. Added here, at every start, so a rename
+  // or a newly linked workspace folder applies without editing the command.
+  if (meta.role && isClaudeCommand(command) && window.termivin.agentLaunchInfo) {
+    const home = findTerminal(meta.id);
+    // main falls back to the home folder when cwd is missing — fine for a
+    // shell, wrong for an agent that owns one specific repository.
+    if (!(await window.termivin.isDir(meta.cwd))) {
+      if (runtimes.get(meta.id) !== rt) return { ok: false, error: 'terminal closed' };
+      rt.running = false;
+      rt.exitCode = -1;
+      rt.xterm.write(`\r\n\x1b[31mFolder not found on this computer: ${meta.cwd}\x1b[0m\r\n` +
+        '\x1b[90mClone or move the repository there, or edit this terminal\'s folder, then start it again.\x1b[0m\r\n');
+      emit(meta.id);
+      return { ok: false, error: 'folder not found: ' + meta.cwd };
+    }
+    const info = home
+      ? await window.termivin.agentLaunchInfo({ spaceId: home.ws.id, role: meta.role, root: home.ws.root || null })
+      : null;
+    if (runtimes.get(meta.id) !== rt) return { ok: false, error: 'terminal closed' };
+    if (info) {
+      // The name this session answers to until it restarts — a later rename of
+      // the terminal or the workspace does not reach a running Claude Code.
+      meta.agentSession = sessionName(home.ws.name, meta.name);
+      scheduleSave();
+      command = withRoleFlags(command, {
+        role: meta.role,
+        name: meta.agentSession,
+        roleFile: info.roleFile,
+        settingsFile: info.settingsFile,
+        addDirs: info.addDirs,
+        shell,
+      });
+    }
+  }
 
   if (replay && meta.savedTail && meta.savedTail.length) {
     rt.xterm.write('\x1b[90m── previous session ──\x1b[0m\r\n');
@@ -359,6 +442,20 @@ export async function restartTerminal(termId) {
   return spawnTerminal(meta, { useRestore: true, replay: false, commandOverride: restartCommand(meta) });
 }
 
+// Put a terminal to sleep (see sleep.js): keep the tail of its screen, end the
+// process and drop the pane's xterm. That leaves it exactly as after a restart
+// of the app — "saved", resumed with its restore command when it is opened.
+export function sleepTerminal(termId) {
+  const rt = runtimes.get(termId);
+  if (!rt || rt.external || !rt.running) return false;
+  saveTail(termId);
+  window.termivin.ptyKill(termId);
+  rt.running = false;
+  disposeTerminal(termId);
+  emit(termId);
+  return true;
+}
+
 export function stopTerminal(termId) {
   const rt = runtimes.get(termId);
   if (rt && rt.running) {
@@ -424,6 +521,21 @@ export function getApproval(termId) {
   return rt ? rt.approval : null;
 }
 
+// How long the pane has been quiet — used by auto-listen to decide whether the
+// prompt is likely stable enough to press Enter into. Returns Infinity when the
+// pane isn't tracked (never spawned or already disposed).
+export function idleForMs(termId) {
+  const rt = runtimes.get(termId);
+  if (!rt || !rt.lastDataAt) return Infinity;
+  return Date.now() - rt.lastDataAt;
+}
+
+// Last output or keystroke — what "nothing has happened in it" means for sleep.js.
+export function lastActivityAt(termId) {
+  const rt = runtimes.get(termId);
+  return rt ? Math.max(rt.lastDataAt || 0, rt.lastInputAt || 0) : 0;
+}
+
 export function isRunning(termId) {
   const rt = runtimes.get(termId);
   return !!(rt && (rt.running || rt.attached));
@@ -432,7 +544,8 @@ export function isRunning(termId) {
 export function approve(termId, yes) {
   const rt = runtimes.get(termId);
   if (!rt || !rt.running || !rt.approval) return;
-  window.termivin.ptyWrite(termId, approvalKeys(rt.approval.kind, yes));
+  window.termivin.ptyWrite(termId, approvalKeys(rt.approval.kind, yes, rt.approval));
+  rt.answeredHash = rt.approval.hash;
   rt.approval = null;
   emit(termId);
 }

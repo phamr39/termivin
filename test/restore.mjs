@@ -1,8 +1,8 @@
 // E2E restore test: run AFTER the app has been restarted with at least one
-// managed terminal in the saved state. The active workspace auto-restores on
-// startup (no banner since the auto-restore rework) — this verifies the
-// terminal comes back running, replays the previous-session tail, and is
-// interactive.
+// managed terminal in the saved state. By default nothing starts by itself
+// after a restart (Settings → Terminals → auto-start is off), so this presses
+// the pane's Resume button — then verifies the terminal comes back running,
+// replays the previous-session tail, and is interactive.
 
 import { chromium } from 'playwright-core';
 
@@ -28,7 +28,13 @@ await page.evaluate(() => {
 await page.click('#workspace-list .ws-item');
 await page.waitForTimeout(500);
 
-// wait for auto-restore to spawn the saved terminals
+// Auto-start is off by default (Settings → Terminals): press the pane's
+// Resume button; with it on, the terminal starts by itself.
+if (!(await page.evaluate(() => window.__termivin.S.getState().autoStartOnOpen === true))) {
+  await page.click('.pane:not(.hidden) .pane-overlay .btn-primary', { timeout: 10000 });
+}
+
+// wait for the saved terminal to come back
 let dot = '';
 for (let i = 0; i < 20; i++) {
   await page.waitForTimeout(1000);

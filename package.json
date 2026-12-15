@@ -1,7 +1,7 @@
 {
   "name": "termivin",
   "productName": "Termivin",
-  "version": "0.4.0",
+  "version": "0.7.0",
   "description": "Workspace manager for terminals, optimized for AI CLI clients (Claude Code, Codex)",
   "keywords": [
     "terminal",
@@ -28,11 +28,17 @@
     "prestart": "node src/mac-app-name.js",
     "start": "electron .",
     "start:debug": "electron . --remote-debugging-port=9222",
-    "test": "node test/ci-check.mjs && node test/unit.mjs && node test/bus.mjs",
+    "test": "node test/ci-check.mjs && node test/unit.mjs && node test/hub.mjs && node test/turns.mjs && node test/media.mjs && node test/auto-listen.mjs && node test/sleep.mjs && node test/bus.mjs && node test/workspace-files.mjs && node test/termiagent.mjs && node test/ws-sync.mjs",
+    "test:remote": "node --disable-warning=ExperimentalWarning test/remote.mjs",
     "test:unit": "node test/unit.mjs",
     "test:e2e": "node test/smoke.mjs",
     "test:bus": "node test/bus.mjs",
     "test:topics": "node test/topics.mjs",
+    "test:auto-listen": "node test/auto-listen.mjs",
+    "test:sleep": "node test/sleep.mjs",
+    "test:sleep-e2e": "node test/sleep-e2e.mjs 9223",
+    "test:termiagent": "node test/workspace-files.mjs && node test/termiagent.mjs && node test/ws-sync.mjs",
+    "test:termiagent-e2e": "node test/termiagent-e2e.mjs 9223",
     "test:dashboards": "node test/dashboards.mjs 9223",
     "test:dock-groups": "node test/dock-groups.mjs 9223",
     "test:paste": "node test/paste.mjs 9223",
@@ -77,6 +83,7 @@
     "productName": "Termivin",
     "copyright": "Copyright © 2026 phamr39",
     "afterPack": "./build/after-pack.js",
+    "npmRebuild": false,
     "directories": {
       "output": "dist",
       "buildResources": "assets"
@@ -87,6 +94,7 @@
       "assets/**/*",
       "package.json",
       "node_modules/**/*",
+      "!node_modules/electron/**",
       "!**/*.md"
     ],
     "asar": true,
@@ -108,9 +116,13 @@
   },
   "dependencies": {
     "@xterm/addon-fit": "^0.11.0",
+    "@xterm/addon-serialize": "^0.14.0",
     "@xterm/addon-web-links": "^0.12.0",
+    "@xterm/headless": "^6.0.0",
     "@xterm/xterm": "^6.0.0",
-    "node-pty": "^1.1.0"
+    "node-pty": "^1.1.0",
+    "qrcode": "^1.5.4",
+    "yaml": "^2.9.1"
   },
   "optionalDependencies": {
     "electron": "^43.1.1"

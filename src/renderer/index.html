@@ -23,12 +23,15 @@
       </div>
       <div class="sidebar-section-title">
         <span>WORKSPACES</span>
-        <button id="new-workspace-btn" class="icon-btn" title="New workspace">+</button>
+        <span class="sidebar-section-actions">
+          <button id="open-workspace-btn" class="icon-btn" title="Open a workspace from a folder (.termivin, synced through git)">📂</button>
+          <button id="new-workspace-btn" class="icon-btn" title="New workspace">+</button>
+        </span>
       </div>
       <div id="workspace-list"></div>
       <div id="sidebar-footer">
         <span id="app-version" title="Termivin version"></span>
-        <button id="settings-btn" class="icon-btn" title="Settings — theme">⚙</button>
+        <button id="settings-btn" class="icon-btn" title="Settings — theme, remote">⚙</button>
       </div>
     </aside>
 
@@ -40,7 +43,7 @@
           <button data-view="dashboard" class="seg-btn">Dashboard</button>
         </div>
         <div class="header-spacer"></div>
-        <button id="ws-restore-btn" class="btn btn-ghost btn-sm hidden">↻ Restore all</button>
+        <button id="ws-restore-btn" class="btn btn-ghost btn-sm hidden" title="Start every terminal on the canvas that is not running (minimized ones start when you open them)">↻ Restore all</button>
         <button id="arrange-btn" class="btn btn-ghost btn-sm hidden" title="Tile the open terminals into a neat grid">▦ Arrange</button>
         <button id="attach-window-btn" class="btn btn-ghost btn-sm hidden">⧉ Attach window</button>
         <button id="new-terminal-btn" class="btn btn-primary btn-sm">+ New terminal</button>
@@ -88,6 +91,14 @@
         <label>Permission mode <span class="hint">(Shift+Tab also cycles it in the session)</span></label>
         <select id="nt-mode"></select>
       </div>
+      <div class="form-row" id="nt-role-row">
+        <label>TermiAgent role <span class="hint">(a manager agent runs the workers, so you talk to one terminal)</span></label>
+        <select id="nt-role">
+          <option value="">None — a terminal you work in yourself</option>
+          <option value="worker">Worker — owns this folder, takes tasks from the manager</option>
+          <option value="manager">Manager — the one agent you talk to; it runs the workers</option>
+        </select>
+      </div>
       <div class="form-row" id="nt-command-row">
         <label>Startup command</label>
         <input id="nt-command" type="text" placeholder="(none — just open the shell)" />
@@ -97,7 +108,7 @@
         <input id="nt-restore" type="text" placeholder="e.g. claude --continue" />
       </div>
       <div class="form-row checkbox-row">
-        <label><input id="nt-autorestore" type="checkbox" checked /> Auto-restore when reopening this workspace</label>
+        <label><input id="nt-autorestore" type="checkbox" checked /> Auto-restore when reopening this workspace <span class="hint">— if Settings → Terminals → “Start terminals when a workspace opens” is on</span></label>
       </div>
       <div class="modal-actions">
         <button id="nt-cancel" class="btn btn-ghost">Cancel</button>
@@ -110,9 +121,78 @@
   <div id="settings-overlay" class="modal-overlay hidden">
     <div class="modal">
       <div class="modal-title">Settings</div>
-      <div class="settings-section-title">Theme</div>
-      <div class="settings-note">Applies to the whole app — panels, maps, and the terminals themselves.</div>
-      <div id="theme-list" class="theme-list"></div>
+      <div class="settings-tabs">
+        <button class="settings-tab active" data-pane="theme">Theme</button>
+        <button class="settings-tab" data-pane="terminals">Terminals</button>
+        <button class="settings-tab" data-pane="remote">Remote <span id="remote-tab-dot" class="remote-dot"></span></button>
+      </div>
+      <div class="settings-pane" data-pane="theme">
+        <div class="settings-note">Applies to the whole app — panels, maps, and the terminals themselves.</div>
+        <div id="theme-list" class="theme-list"></div>
+      </div>
+      <div class="settings-pane hidden" data-pane="terminals">
+        <div class="settings-section-title">Starting</div>
+        <div class="settings-note">An idle AI agent still holds a few hundred MB of memory, so after a restart nothing starts by itself: open a terminal and press <b>↻ Resume</b> (or <b>↻ Restore all</b> in the header for every terminal on the canvas). Claude Code terminals resume their own conversation.</div>
+        <div class="form-row checkbox-row">
+          <label><input id="set-autostart" type="checkbox" /> Start terminals when a workspace opens <span class="hint">— on-screen ones right away, minimized ones when you open them</span></label>
+        </div>
+        <div class="settings-section-title">Sleep</div>
+        <div class="settings-note">A minimized terminal keeps running while it works; once it has finished and nothing has happened in it for this long, it falls asleep (💤) — its last screen is kept and the process ends, just like after a restart.</div>
+        <div class="form-row">
+          <label for="set-sleep-min">Sleep minimized terminals after <span class="hint">— minutes without activity; 0 = never</span></label>
+          <input id="set-sleep-min" type="number" min="0" max="1440" step="5" />
+        </div>
+        <div class="settings-note">Exempt a terminal with ⋯ → <b>Keep awake</b> (or right-click its chip in the dock). Agents with Auto-listen on never sleep.</div>
+      </div>
+      <div class="settings-pane hidden" data-pane="remote">
+        <div class="settings-note">Manage these terminals from your phone through a relay you host yourself (Docker). Nothing is exposed on this PC — it only connects out. See docs/REMOTE.md.</div>
+        <div id="remote-status" class="remote-status"><span class="remote-dot"></span><span class="remote-status-text">Not set up</span></div>
+
+        <div id="remote-setup" class="remote-block">
+          <div class="form-row">
+            <label>Relay URL <span class="hint">— e.g. https://relay.example.com or http://192.168.1.20:8787</span></label>
+            <input id="remote-url" type="text" placeholder="http://localhost:8787" spellcheck="false" />
+          </div>
+          <div class="form-row">
+            <label>Enrollment code <span class="hint">— on the server: <code>docker compose exec relay termivin-relay host add "My PC"</code></span></label>
+            <input id="remote-code" type="text" placeholder="paste the code" spellcheck="false" />
+          </div>
+          <div class="remote-actions">
+            <button id="remote-connect" class="btn btn-primary">Connect this PC</button>
+            <span id="remote-setup-error" class="remote-error"></span>
+          </div>
+        </div>
+
+        <div id="remote-manage" class="remote-block hidden">
+          <div class="remote-kv"><span>Relay</span><code id="remote-url-view"></code></div>
+          <div class="remote-kv"><span>This PC</span><span id="remote-name-view"></span></div>
+          <label class="remote-toggle"><input id="remote-enabled" type="checkbox" /> Connected (turn off to go dark without forgetting the relay)</label>
+
+          <div class="settings-section-title">Pair a phone</div>
+          <div class="form-row">
+            <label>Address the phone uses <span class="hint">— leave empty to use the relay's own (RELAY_PUBLIC_URL)</span></label>
+            <input id="remote-phone-url" type="text" placeholder="same as the relay URL" spellcheck="false" />
+          </div>
+          <div class="remote-actions">
+            <button id="remote-pair" class="btn btn-primary">Show pairing code</button>
+            <span id="remote-pair-error" class="remote-error"></span>
+          </div>
+          <div id="remote-pair-box" class="remote-pair hidden">
+            <img id="remote-qr" alt="Pairing QR code" />
+            <div class="remote-pair-side">
+              <div class="settings-note">Scan with the Termivin app, or paste this code into it. Valid for <span id="remote-pair-ttl">5:00</span>, single use.</div>
+              <textarea id="remote-pair-text" readonly rows="4" spellcheck="false"></textarea>
+              <button id="remote-pair-copy" class="btn btn-ghost btn-sm">Copy code</button>
+            </div>
+          </div>
+
+          <div class="settings-section-title">Paired phones</div>
+          <div id="remote-devices" class="remote-devices"><div class="settings-note">—</div></div>
+          <div class="remote-actions">
+            <button id="remote-forget" class="btn btn-ghost btn-sm btn-danger-text">Forget this relay</button>
+          </div>
+        </div>
+      </div>
       <div class="modal-actions">
         <button id="settings-close" class="btn btn-ghost">Close</button>
       </div>

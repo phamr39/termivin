@@ -4,6 +4,7 @@
 // whole subtree). One PowerShell/ps call per sample, throttled, on demand.
 
 const os = require('os');
+const path = require('path');
 const { execFile } = require('child_process');
 
 const MIN_INTERVAL_MS = 2500;
@@ -20,12 +21,12 @@ function run(cmd, args, timeout = 15000) {
   });
 }
 
-// One flat process table: pid -> { ppid, mem(bytes), cpuPct }
+// One flat process table: pid -> { ppid, mem(bytes), cpuPct, name }
 async function readTable() {
   if (process.platform === 'win32') {
     const out = await run('powershell.exe', [
       '-NoProfile', '-NonInteractive', '-Command',
-      'Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,WorkingSetSize,UserModeTime,KernelModeTime | ConvertTo-Json -Compress',
+      'Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name,WorkingSetSize,UserModeTime,KernelModeTime | ConvertTo-Json -Compress',
     ]);
     const list = JSON.parse(out);
     const now = Date.now();
@@ -42,19 +43,40 @@ async function readTable() {
       if (prev && now > prev.at) {
         cpuPct = Math.max(0, ((cpuTime - prev.cpuTime) / (now - prev.at)) * 100 / cores);
       }
-      table.set(pid, { ppid: p.ParentProcessId, mem: Number(p.WorkingSetSize) || 0, cpuPct });
+      table.set(pid, { ppid: p.ParentProcessId, mem: Number(p.WorkingSetSize) || 0, cpuPct, name: String(p.Name || '') });
     }
     prevCpuTimes = nextCpu;
     return table;
   }
-  // macOS / Linux: %cpu comes straight from ps
-  const out = await run('ps', ['-axo', 'pid=,ppid=,rss=,%cpu=']);
+  // macOS / Linux: %cpu comes straight from ps; comm last (it may hold spaces)
+  const out = await run('ps', ['-axo', 'pid=,ppid=,rss=,%cpu=,comm=']);
   const table = new Map();
   for (const line of out.split('\n')) {
-    const m = line.trim().match(/^(\d+)\s+(\d+)\s+(\d+)\s+([\d.]+)/);
-    if (m) table.set(+m[1], { ppid: +m[2], mem: +m[3] * 1024, cpuPct: +m[4] });
+    const m = line.trim().match(/^(\d+)\s+(\d+)\s+(\d+)\s+([\d.]+)\s*(.*)$/);
+    if (m) table.set(+m[1], { ppid: +m[2], mem: +m[3] * 1024, cpuPct: +m[4], name: path.basename(m[5] || '') });
   }
   return table;
+}
+
+// The process table, sampled at most every MIN_INTERVAL_MS (shared with the
+// dashboards' sampling).
+async function processTable() {
+  const now = Date.now();
+  if (!lastTable || now - lastSample >= MIN_INTERVAL_MS) {
+    if (!inFlight) {
+      inFlight = readTable()
+        .then((t) => {
+          lastTable = t;
+          lastSample = Date.now();
+        })
+        .catch(() => {})
+        .finally(() => {
+          inFlight = null;
+        });
+    }
+    await inFlight;
+  }
+  return lastTable || new Map();
 }
 
 function subtreeTotals(table, childrenIdx, rootPid) {
@@ -77,22 +99,7 @@ function subtreeTotals(table, childrenIdx, rootPid) {
 
 // roots: [{ key, pid }] — key is echoed back (a termId, or 'app').
 async function sample(roots) {
-  const now = Date.now();
-  if (!lastTable || now - lastSample >= MIN_INTERVAL_MS) {
-    if (!inFlight) {
-      inFlight = readTable()
-        .then((t) => {
-          lastTable = t;
-          lastSample = Date.now();
-        })
-        .catch(() => {})
-        .finally(() => {
-          inFlight = null;
-        });
-    }
-    await inFlight;
-  }
-  const table = lastTable || new Map();
+  const table = await processTable();
   const childrenIdx = new Map();
   for (const [pid, p] of table) {
     if (!childrenIdx.has(p.ppid)) childrenIdx.set(p.ppid, []);
@@ -115,4 +122,4 @@ async function sample(roots) {
   };
 }
 
-module.exports = { sample };
+module.exports = { sample, processTable };
