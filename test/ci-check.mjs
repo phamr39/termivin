@@ -33,6 +33,9 @@ const CJS = [
   'src/remote/turns.js',
   'src/remote/media.js',
   'src/term-probe.js',
+  'src/termiagent.js',
+  'src/termiagent-templates.js',
+  'src/workspace-files.js',
 ];
 const ESM = [
   'src/renderer/app.js',
@@ -49,6 +52,9 @@ const ESM = [
   'src/shared/approval.js',
   'src/renderer/auto-listen.js',
   'src/renderer/sleep.js',
+  'src/renderer/ws-sync.js',
+  'src/shared/agent-launch.js',
+  'src/shared/ws-reconcile.js',
 ];
 
 for (const f of CJS) {

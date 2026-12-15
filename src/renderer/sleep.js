@@ -77,8 +77,15 @@ export function sleepAfterMs() {
   return min > 0 ? min * 60 * 1000 : 0;
 }
 
+// A workspace's manager agent is the one terminal the owner reaches from
+// outside (Remote Control), so it is the exception to "nothing starts by
+// itself": it never sleeps and always comes back with the app.
+export function isManager(meta) {
+  return !!(meta && meta.role === 'manager' && !meta.external);
+}
+
 export function keepsAwake(meta) {
-  return !!(meta && (meta.keepAwake || meta.autoListen));
+  return !!(meta && (meta.keepAwake || meta.autoListen || isManager(meta)));
 }
 
 // Do terminals start by themselves when their workspace (or they) are opened?
@@ -91,7 +98,21 @@ export function startsOnOpen() {
 // Started together with its workspace (app start, first visit) — only with
 // auto-start on: on screen, or a terminal that never sleeps.
 export function restoresWithWorkspace(meta) {
-  return startsOnOpen() && (!meta.minimized || keepsAwake(meta));
+  return isManager(meta) || (startsOnOpen() && (!meta.minimized || keepsAwake(meta)));
+}
+
+// App start: every workspace's manager, whichever workspace is on screen —
+// the owner may be away and can only reach a manager that is running. Workers
+// stay as they are until their manager (or the owner) starts them.
+export async function startManagers() {
+  const started = [];
+  for (const meta of allTerminals()) {
+    if (!isManager(meta) || meta.autoRestore === false) continue;
+    if (deps.getStatus(meta.id) !== 'saved') continue;
+    await deps.spawn(meta);
+    started.push(meta.id);
+  }
+  return started;
 }
 
 // Minimized and not running (and would resume with its restore command).
@@ -111,7 +132,8 @@ export function forget(termId) {
 // Opening a terminal (dock, dashboard, home map, peek) starts it — with
 // auto-start on. Otherwise its Resume / Start buttons wait for a click.
 export async function wakeOnOpen(termId) {
-  return startsOnOpen() ? wake(termId) : false;
+  const found = deps.findTerminal(termId);
+  return startsOnOpen() || (found && isManager(found.meta)) ? wake(termId) : false;
 }
 
 // Start a terminal that is not running with its restore command (phone

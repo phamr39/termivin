@@ -45,6 +45,9 @@ const tokenUsage = require('./token-usage');
 const { Hub } = require('./hub');
 const { createRemote, rendererBridge } = require('./remote');
 const { projectSlug } = require('./remote/transcripts');
+const { createTermiAgent } = require('./termiagent');
+const termiagentTemplates = require('./termiagent-templates');
+const wsFiles = require('./workspace-files');
 const QRCode = require('qrcode');
 
 let win = null;
@@ -52,6 +55,10 @@ const ptys = new Map(); // termId -> IPty
 // Main's own view of every PTY (screen, status, approvals) — feeds the remote.
 const hub = new Hub();
 let remote = null;
+let termiagent = null;
+// Main → renderer requests (the renderer owns the workspace model). One
+// bridge, shared by the phone's commands and the manager agent's.
+const invokeRenderer = rendererBridge(ipcMain, () => win);
 
 function stateFile() {
   return path.join(app.getPath('userData'), 'termivin-state.json');
@@ -124,6 +131,7 @@ function writeState(state) {
     }
     writeJsonAtomic(file, state);
     if (remote) remote.setState(state);
+    if (termiagent) termiagent.setState(state);
     return true;
   } catch (err) {
     console.error('Failed to save state:', err);
@@ -255,6 +263,7 @@ function createWindow() {
     if (win && !win.isDestroyed()) win.webContents.send('bus:event', evt);
     if (remote) remote.onBusEvent(evt);
   });
+  startTermiAgent();
   startRemote();
 }
 
@@ -293,9 +302,48 @@ function loginShellArgs(shell) {
 // transcript). Terminals get the user's environment, not that session's.
 const INHERITED_SESSION_VARS = /^(CLAUDECODE|CLAUDE_PID|CLAUDE_EFFORT|CLAUDE_CODE_(CHILD_SESSION|SESSION_ID|SESSION_ATTENDED|ENTRYPOINT|EXECPATH|MESSAGING_\w+))$/;
 
+// The `termivin` typed in one of our terminals must be this app's own CLI: the
+// agents' commands (context, spawn, approve…) are served by this very process.
+// Whatever `termivin` is installed globally may be another version — a source
+// checkout next to an older install — and would not know them. So terminals
+// get a folder in front of their PATH whose `termivin` runs our bin/termivin.js.
+// Not when packaged: plain node cannot read inside app.asar, and there the
+// installed command is this app's anyway.
+let ownCli = null; // '' = none
+function ownCliDir() {
+  if (ownCli !== null) return ownCli;
+  ownCli = '';
+  if (app.isPackaged) return ownCli;
+  try {
+    const script = path.join(__dirname, '..', 'bin', 'termivin.js');
+    if (!fs.existsSync(script)) return ownCli;
+    const dir = path.join(app.getPath('userData'), 'cli');
+    fs.mkdirSync(dir, { recursive: true });
+    const put = (name, content, mode) => {
+      const file = path.join(dir, name);
+      let current = null;
+      try { current = fs.readFileSync(file, 'utf8'); } catch {}
+      if (current !== content) fs.writeFileSync(file, content, { encoding: 'utf8', mode });
+    };
+    // sh for POSIX shells (Git Bash included), .cmd for PowerShell and cmd.exe
+    put('termivin', `#!/bin/sh\nexec node "${script.replace(/\\/g, '/')}" "$@"\n`, 0o755);
+    if (process.platform === 'win32') put('termivin.cmd', `@echo off\r\nnode "${script}" %*\r\n`);
+    ownCli = dir;
+  } catch (err) {
+    console.error('[cli] could not prepare the terminal CLI:', err.message);
+  }
+  return ownCli;
+}
+
 function terminalEnv() {
   const env = { ...process.env };
   for (const k of Object.keys(env)) if (INHERITED_SESSION_VARS.test(k)) delete env[k];
+  const dir = ownCliDir();
+  if (dir) {
+    // Windows spells it "Path"; a second key would leave two in the block.
+    const key = Object.keys(env).find((k) => k.toUpperCase() === 'PATH') || 'PATH';
+    env[key] = env[key] ? dir + path.delimiter + env[key] : dir;
+  }
   return env;
 }
 
@@ -794,9 +842,133 @@ ipcMain.handle('dialog:pick-folder', async (event, defaultPath) => {
 // ---------- Remote (self-hosted relay + phone) ----------
 // See docs/REMOTE.md. Off until a relay is enrolled in Settings → Remote.
 
+// ---------- TermiAgents (manager + workers) ----------
+// See docs/TERMIAGENT.md. The manager agent's `termivin spawn|wake|approve…`
+// commands arrive over the agent bus and are served by src/termiagent.js.
+
+function startTermiAgent() {
+  if (termiagent) return;
+  termiagent = createTermiAgent({
+    userData: app.getPath('userData'),
+    hub,
+    ptys,
+    invokeRenderer,
+    wsFiles,
+    // Claude Code lists its running sessions by pid; one under this terminal's
+    // shell means an agent — not a bare shell — will read what we type.
+    isAgentAlive: async (termId) => {
+      const proc = ptys.get(termId);
+      if (!proc || !proc.pid) return false;
+      const res = await termProbe.probe([{ termId, pid: proc.pid, shell: false, claude: true }]);
+      return !!(res && res[termId] && res[termId].session && res[termId].session.id);
+    },
+  });
+  const saved = readState();
+  if (saved) termiagent.setState(saved);
+  bus.setExtension((req) => termiagent.handle(req));
+}
+
+ipcMain.handle('termiagent:launch-info', (event, opts) => {
+  try {
+    return termiagent ? termiagent.launchInfo(opts || {}) : null;
+  } catch (err) {
+    console.error('[termiagent] launch-info failed:', err.message);
+    return null;
+  }
+});
+
+ipcMain.handle('fs:is-dir', (event, dir) => {
+  try {
+    return !!dir && fs.statSync(String(dir)).isDirectory();
+  } catch {
+    return false;
+  }
+});
+
+// ---------- Workspace in a folder (.termivin/, synced through git) ----------
+// The renderer owns the workspace model and decides what to do with a
+// difference (src/renderer/ws-sync.js); these only read and write the files.
+
+const wsWatchers = new Map(); // root -> { close }
+
+function wsCall(fn) {
+  return async (event, ...args) => {
+    try {
+      return { ok: true, data: await fn(...args) };
+    } catch (err) {
+      return { ok: false, error: String(err && err.message ? err.message : err) };
+    }
+  };
+}
+
+ipcMain.handle('wsfiles:read', wsCall((root) => wsFiles.read(String(root))));
+
+// Turn a folder into a workspace folder: the marker file, the knowledge base
+// skeleton, the role prompts and permission rules — whatever is missing.
+ipcMain.handle('wsfiles:link', wsCall((root, { name, wsId } = {}) => {
+  root = String(root);
+  if (!path.isAbsolute(root) || !fs.statSync(root).isDirectory()) throw new Error('not a folder: ' + root);
+  const existing = wsFiles.read(root);
+  if (existing && !existing.workspace) {
+    throw new Error('the workspace file in that folder cannot be read: ' + existing.errors.join('; '));
+  }
+  wsFiles.scaffold(root, {
+    id: (existing && existing.workspace.id) || wsFiles.newWorkspaceId(name),
+    name: (existing && existing.workspace.name) || name || path.basename(root),
+    // What the workspace's agents already wrote down comes along; the folder's
+    // own files, if it has any, are never overwritten.
+    files: { ...termiagentTemplates.workspaceFiles(), ...(termiagent ? termiagent.appKbFiles(wsId) : {}) },
+  });
+  return wsFiles.read(root);
+}));
+
+ipcMain.handle('wsfiles:apply', wsCall((root, { workspace, write = [], remove = [] }) => {
+  root = String(root);
+  let changed = 0;
+  if (workspace && wsFiles.writeWorkspace(root, workspace)) changed++;
+  for (const agent of write) if (wsFiles.writeAgent(root, agent)) changed++;
+  for (const id of remove) if (wsFiles.removeAgent(root, id)) changed++;
+  return { changed };
+}));
+
+// For each of the workspace's own terminals: where its folder sits relative to
+// the workspace folder, and which git remote it came from.
+ipcMain.handle('wsfiles:local-info', wsCall(async (root, cwds) => {
+  const out = [];
+  for (const cwd of Array.isArray(cwds) ? cwds : []) {
+    out.push({ cwd, folder: wsFiles.toRel(String(root), String(cwd)), remote: (await wsFiles.gitRemote(String(cwd))) || '' });
+  }
+  return out;
+}));
+
+ipcMain.handle('wsfiles:new-id', (event, kind, name) =>
+  (kind === 'workspace' ? wsFiles.newWorkspaceId(name) : wsFiles.newAgentId(name)));
+
+// roots: every folder a workspace is linked to. Files changed outside the app
+// (git pull, an editor, an agent) come back as 'wsfiles:changed'.
+ipcMain.on('wsfiles:watch', (event, roots) => {
+  const wanted = new Set((Array.isArray(roots) ? roots : []).map(String));
+  for (const [root, w] of wsWatchers) {
+    if (!wanted.has(root)) {
+      try { w.close(); } catch {}
+      wsWatchers.delete(root);
+    }
+  }
+  for (const root of wanted) {
+    if (wsWatchers.has(root)) continue;
+    try {
+      // A folder that is not there yet is polled until it appears.
+      wsWatchers.set(root, wsFiles.watch(root, () => {
+        if (win && !win.isDestroyed()) win.webContents.send('wsfiles:changed', root);
+      }));
+    } catch (err) {
+      console.error('[wsfiles] watch failed for', root, err.message);
+    }
+  }
+});
+
 function startRemote() {
   if (remote) return;
-  const invokeRenderer = rendererBridge(ipcMain, () => win);
   remote = createRemote({
     userData: app.getPath('userData'),
     hub,
@@ -1024,6 +1196,11 @@ app.on('window-all-closed', () => {
 let detachDone = false;
 app.on('before-quit', (event) => {
   if (remote) remote.stop();
+  if (termiagent) termiagent.stop();
+  for (const w of wsWatchers.values()) {
+    try { w.close(); } catch {}
+  }
+  wsWatchers.clear();
   bus.stop();
   for (const p of ptys.values()) {
     try { p.kill(); } catch {}

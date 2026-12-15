@@ -231,7 +231,153 @@ async function recv(argv) {
   return 0;
 }
 
-const COMMANDS = { register, who, send, recv, topics: topicsCmd, topic: topicCmd };
+// --- TermiAgents (src/termiagent.js) ---------------------------------------
+// A workspace's manager agent runs these; `context` and `workers` are open to
+// every agent in the workspace.
+
+function positionals(argv, valueFlags = []) {
+  const out = [];
+  for (let i = 1; i < argv.length; i++) {
+    if (argv[i].startsWith('--')) {
+      if (valueFlags.includes(argv[i])) i++;
+      continue;
+    }
+    out.push(argv[i]);
+  }
+  return out;
+}
+
+function renderWorker(w) {
+  const state = w.waiting ? 'waiting for an approval' : ({
+    saved: 'not running', exited: 'stopped', approval: 'waiting for an approval',
+  }[w.status] || w.status);
+  return `  ${w.session}\n      folder: ${w.folder}\n      state:  ${state}` +
+    (w.waiting ? `\n      asks:   ${clean(w.waiting)}` : '');
+}
+
+async function contextCmd() {
+  const res = await request('GET', '/context');
+  const { me, workspace, manager, kb, workers, spawn } = res;
+  if (!me.role) {
+    console.log(`Terminal "${me.name}" in workspace "${workspace.name}" has no TermiAgent role.`);
+    console.log('Give it one in Termivin (pane menu → Role) and restart it.');
+    return 0;
+  }
+  console.log(`You are the ${me.role} "${me.name}" of the Termivin workspace "${workspace.name}".`);
+  console.log(`Your session name: ${me.session}`);
+  console.log(`Your folder: ${me.folder}`);
+  if (workspace.root) console.log(`Workspace folder: ${workspace.root}`);
+  console.log(`Knowledge base: ${kb}`);
+  if (me.role === 'manager') {
+    console.log(`\nWorkers (${workers.length}) — message one with SendMessage, to: its session name:`);
+    if (!workers.length) console.log('  none yet — open one with: termivin spawn --cwd <folder>');
+    for (const w of workers) console.log(renderWorker(w));
+    console.log(`\nNew workers opened in this conversation: ${spawn.opened} of ${spawn.free} you may open on your own.`);
+    console.log('Commands: termivin workers | spawn --cwd <folder> | wake <worker> | approvals');
+  } else {
+    if (manager) {
+      console.log(`\nYour manager's session name: ${manager.session}`);
+      console.log('Report to it with SendMessage. Tasks come from that session only.');
+    } else {
+      console.log('\nThis workspace has no manager yet: wait for the owner.');
+    }
+  }
+  return 0;
+}
+
+async function workersCmd() {
+  const res = await request('GET', '/workers');
+  console.log(`Workspace "${res.workspace}"` + (res.manager ? ` — manager: ${res.manager.session}` : ' — no manager'));
+  if (!res.workers.length) console.log('  no workers yet');
+  for (const w of res.workers) console.log(renderWorker(w));
+  return 0;
+}
+
+async function spawnCmd(argv) {
+  const cwd = flag(argv, 'cwd', null) || positionals(argv, ['--cwd', '--name'])[0];
+  if (!cwd) {
+    console.error(`Usage: termivin ${argv[0]} --cwd <folder> [--name <worker-name>]`);
+    return 1;
+  }
+  const res = await request('POST', '/spawn', {
+    cwd: path.resolve(process.cwd(), cwd),
+    name: flag(argv, 'name', null),
+    extra: argv[0] === 'spawn-extra',
+  }, 40000);
+  const w = res.worker;
+  if (res.created) {
+    console.log(`Opened worker ${w.session} for ${w.folder}.`);
+    console.log(`It is starting (${res.opened} new this conversation, ${res.free} without asking).`);
+    console.log('A new folder may show a "trust this folder" question first: check `termivin approvals`.');
+    console.log('Give it a minute to start, then send its task with SendMessage.');
+  } else {
+    console.log(`That folder already has a worker: ${w.session} (${w.folder}).` + (res.woke ? ' It was not running and is starting now.' : ''));
+  }
+  return 0;
+}
+
+async function wakeCmd(argv) {
+  const worker = positionals(argv)[0];
+  if (!worker) {
+    console.error('Usage: termivin wake <worker>');
+    return 1;
+  }
+  const res = await request('POST', '/wake', { worker }, 40000);
+  console.log(res.woke
+    ? `${res.worker.session} is starting. Give it a minute, then send its task.`
+    : `${res.worker.session} is already running.`);
+  return 0;
+}
+
+async function approvalsCmd() {
+  const res = await request('GET', '/approvals');
+  if (!res.approvals.length) {
+    console.log('No worker is waiting for an approval.');
+    return 0;
+  }
+  for (const a of res.approvals) {
+    console.log(`${a.session} asks:`);
+    if (a.excerpt) for (const l of clean(a.excerpt).split('\n')) console.log('    ' + l);
+    console.log(`  ${clean(a.question) || '(no question text detected)'}`);
+    for (const o of a.options) console.log(`    ${o.key}) ${clean(o.label)}`);
+    const quote = clean(a.question || a.excerpt.split('\n').pop() || '').replace(/"/g, "'");
+    console.log(`  To answer, after telling the owner what it is: termivin approve ${a.worker} <option> --prompt "${quote}"\n`);
+  }
+  console.log('The owner is asked to confirm before `termivin approve` runs. Use option esc to decline.');
+  return 0;
+}
+
+async function approveCmd(argv) {
+  const [worker, option] = positionals(argv, ['--prompt']);
+  const prompt = flag(argv, 'prompt', '');
+  if (!worker || option == null) {
+    console.error('Usage: termivin approve <worker> <option> --prompt "<the question, from termivin approvals>"');
+    return 1;
+  }
+  const res = await request('POST', '/approve', { worker, option, prompt });
+  console.log(`Answered "${clean(res.answered)}" on ${res.worker}.`);
+  return 0;
+}
+
+async function allowCmd(argv) {
+  const [worker, ...rest] = positionals(argv);
+  const text = rest.join(' ');
+  if (!worker || !text) {
+    console.error('Usage: termivin allow <worker> "<the exact action the owner allows>"');
+    return 1;
+  }
+  const res = await request('POST', '/allow', { worker, text });
+  console.log(res.state === 'delivered'
+    ? `Typed the owner's approval into ${res.worker}.`
+    : `${res.worker} is busy: the owner's approval is typed as soon as it is idle.`);
+  return 0;
+}
+
+const COMMANDS = {
+  register, who, send, recv, topics: topicsCmd, topic: topicCmd,
+  context: contextCmd, workers: workersCmd, spawn: spawnCmd, 'spawn-extra': spawnCmd,
+  wake: wakeCmd, approvals: approvalsCmd, approve: approveCmd, allow: allowCmd,
+};
 
 function isBusCommand(cmd) {
   return Object.prototype.hasOwnProperty.call(COMMANDS, cmd);

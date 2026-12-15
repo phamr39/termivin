@@ -8,6 +8,7 @@ import * as TM from './term-manager.js';
 import * as Sleep from './sleep.js';
 import { TYPES, typeInfo, randomTerminalName, withPermissionMode, supportsPermissionMode } from './presets.js';
 import { renderAll } from './ui.js';
+import * as WsSync from './ws-sync.js';
 
 function need(termId) {
   const found = S.findTerminal(termId);
@@ -76,10 +77,15 @@ const handlers = {
     return { command: meta.command, restoreCommand: meta.restoreCommand };
   },
 
-  async 'term.create'({ spaceId, type = 'claude', name, cwd, mode }) {
-    const ws = S.getWorkspace(spaceId) || S.activeWorkspace();
+  // role / spawnedBy: a worker opened by the workspace's manager agent
+  // (`termivin spawn`, see src/termiagent.js). It is added to the workspace
+  // without taking the screen away from whatever the owner is looking at.
+  async 'term.create'({ spaceId, type = 'claude', name, cwd, mode, role, spawnedBy }) {
+    const ws = spaceId ? S.getWorkspace(spaceId) : S.activeWorkspace();
     if (!ws) throw new Error('no such workspace');
     if (!TYPES[type] || type === 'custom') throw new Error('unsupported terminal type');
+    if (role && role !== 'worker') throw new Error('only workers can be created this way');
+    if (role && type !== 'claude') throw new Error('a TermiAgent is a Claude Code terminal');
     const info = typeInfo(type);
     const names = S.getState().workspaces.flatMap((w) => w.terminals.map((t) => t.name));
     let command = info.command || '';
@@ -88,6 +94,7 @@ const handlers = {
       command = withPermissionMode(command, mode);
       restoreCommand = withPermissionMode(restoreCommand, mode);
     }
+    const lookingAt = ws.activeTerminalId;
     const meta = S.addTerminal(ws.id, {
       name: String(name || '').trim().slice(0, 28) || randomTerminalName(names),
       type,
@@ -96,11 +103,21 @@ const handlers = {
       command,
       restoreCommand,
       autoRestore: true,
+      role: role || null,
+      spawnedBy: spawnedBy || null,
     });
+    if (role && lookingAt) ws.activeTerminalId = lookingAt;
     renderAll();
     await new Promise((r) => requestAnimationFrame(r));
-    await TM.spawnTerminal(meta, { useRestore: false });
+    const res = await TM.spawnTerminal(meta, { useRestore: false });
     renderAll();
+    if (role) {
+      // Main must know the new worker before the manager's next command
+      // (a second `termivin spawn` for the same folder returns this one).
+      await window.termivin.saveState(S.getState());
+      WsSync.syncSoon(ws.id);
+      if (res && res.ok === false) throw new Error(res.error || 'the worker did not start');
+    }
     return { termId: meta.id, name: meta.name };
   },
 };

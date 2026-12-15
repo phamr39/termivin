@@ -3,6 +3,28 @@
 All notable changes to Termivin are documented here.
 Format loosely follows [Keep a Changelog](https://keepachangelog.com/); versions follow [SemVer](https://semver.org/).
 
+## [0.7.0] — 2026-12-15
+
+A workspace can now be run by one agent: you talk to a manager, it runs the other terminals. And a workspace can live in a folder of a repository, so it follows you to another computer through git.
+
+### Added
+
+- **TermiAgents: a manager and its workers.** A Claude Code terminal can be given a role — in the new-terminal dialog, or ⋯ → *Make this the workspace manager / a worker*. A terminal with a role starts with a session name other sessions can address, its role instructions (`--append-system-prompt-file`), a set of permission rules (`--settings`) and the workspace's knowledge base (`--add-dir`). The manager hands out tasks with Claude Code's own cross-session messages and is told when a worker is done; nothing new is invented for that. One manager per workspace; tabs and panes show the role.
+- **The manager is always there.** It starts with the app — every workspace's, not only the open one — never falls asleep, and starts with Claude Code's Remote Control, so the conversation with it continues in the Claude app. Workers keep the rule from 0.6.1: nothing starts by itself. The manager starts one when it needs it (`termivin wake`).
+- **The manager can open terminals** — `termivin spawn --cwd <folder>`. One worker per repository or folder: asked again for the same place, Termivin returns the worker that is already there (and starts it) instead of a second one. Three new workers per conversation are free; a fourth needs `termivin spawn-extra`, which Claude Code asks you about first.
+- **A worker's permission prompt reaches you through the manager.** Termivin tells the manager a worker is waiting; `termivin approvals` shows the question, and `termivin approve` / `termivin allow` answer it — both behind a rule that makes Claude Code ask **you**, in the manager's session, every time. Termivin refuses an answer whose quoted question is not the one on the worker's screen, and types nothing into a terminal whose agent has exited.
+- **A workspace in a folder (⛓ / 📂).** *Keep this workspace in a folder* writes `.termivin/` there: `workspace.yml`, one file per agent (name, role, type, folder relative to the workspace, the repository's remote), the knowledge base, the role instructions and the permission rules — all plain text, no absolute paths, nothing machine-specific. Commit it; on another computer *Open a workspace from a folder* brings the same agents back. Changes go both ways: what you change in the app is written to the files, what a `git pull` changes shows up in the app (the folder wins when both changed). A new agent arrives as a terminal that is not started; before closing a terminal whose file disappeared, Termivin asks. Termivin never runs git. Window layout, running state and Claude Code's conversations stay on each computer — which is why the manager keeps a hand-off note in the knowledge base.
+- `docs/TERMIAGENT.md`: how it fits together, who approves what, and what is not done yet.
+
+### Changed
+
+- **Inside a Termivin terminal, `termivin` is the running app's own command** (when Termivin runs from npm or from source): its folder comes first in the terminal's `PATH`, so an older global install can no longer answer for a newer app.
+- **An unknown command is an error.** A mistyped command (`termivin wrokers`) used to start or focus the app; it now says the command is unknown. Options are still passed on to Electron.
+
+### Known limits
+
+- Only Claude Code terminals can have a role. A manager whose Claude Code exits is not restarted by the app. Both computers need the same folder layout around a linked workspace. The approval gate is Claude Code's `ask` rule — a guard against an agent running away, not a security boundary between processes of the same user.
+
 ## [0.6.1] — 2026-10-19
 
 ### Changed

@@ -245,6 +245,34 @@ term('p', {}, null);
 terms.get('p').rt = null;
 check('a phone message starts a terminal even with auto-start off', (await Sleep.wake('p')) === true && spawned.join() === 'p');
 
+// a workspace's manager agent is the exception: always running, whatever the setting
+reset();
+check('auto-start off: a manager still restores with its workspace', Sleep.restoresWithWorkspace({ role: 'manager', minimized: true }));
+check('…a worker does not', !Sleep.restoresWithWorkspace({ role: 'worker', minimized: false }));
+check('a manager never sleeps', Sleep.keepsAwake({ role: 'manager' }) && !Sleep.keepsAwake({ role: 'worker' }));
+check('an attached external window is never a manager', !Sleep.isManager({ role: 'manager', external: { pid: 1 } }));
+term('mgr', { role: 'manager' }, null);
+term('mgr2', { role: 'manager', autoRestore: false }, null);
+term('mgr3', { role: 'manager' }, { running: false }); // stopped by the owner this run: "exited"
+term('wrk', { role: 'worker' }, null);
+term('plain', {}, null);
+term('mgrUp', { role: 'manager' });
+for (const id of ['mgr', 'mgr2', 'wrk', 'plain']) terms.get(id).rt = null;
+const startedManagers = await Sleep.startManagers();
+check('app start: managers that are not running are started — nothing else',
+  startedManagers.join() === 'mgr' && spawned.join() === 'mgr', [startedManagers, spawned]);
+check('a second call starts nothing twice', (await Sleep.startManagers()).length === 0 && spawned.join() === 'mgr');
+clock += 10 * 60 * MIN;
+terms.get('mgr').rt.status = 'idle';
+terms.get('mgr').rt.lastActivity = clock - 9 * 60 * MIN;
+probeAnswer = { mgr: { busy: false }, mgrUp: { busy: false } };
+await Sleep.tick();
+check('a minimized manager idle for hours is not put to sleep', !slept.includes('mgr') && !slept.includes('mgrUp'), slept);
+reset();
+term('mo', { role: 'manager' }, null);
+terms.get('mo').rt = null;
+check('auto-start off: opening a manager starts it', (await Sleep.wakeOnOpen('mo')) === true && spawned.join() === 'mo');
+
 // refreshSession (before a restart)
 reset();
 term('rs', { minimized: false });

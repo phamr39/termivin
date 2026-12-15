@@ -651,14 +651,35 @@ body {
 .badge-run { background: rgba(63, 178, 111, 0.2); color: var(--green); }
 .badge-total { background: var(--bg); color: var(--text-faint); }
 
-.ws-del, .ws-ren {
+.ws-del, .ws-ren, .ws-link {
   background: none; border: none; color: transparent;
   font-size: 14px; cursor: pointer; padding: 0 2px; border-radius: 4px;
 }
-.ws-ren { font-size: 12px; }
-.ws-item:hover .ws-del, .ws-item:hover .ws-ren { color: var(--text-faint); }
+.ws-ren, .ws-link { font-size: 12px; }
+.ws-item:hover .ws-del, .ws-item:hover .ws-ren, .ws-item:hover .ws-link { color: var(--text-faint); }
 .ws-del:hover { color: var(--red) !important; }
-.ws-ren:hover { color: var(--accent) !important; }
+.ws-ren:hover, .ws-link:hover { color: var(--accent) !important; }
+/* a workspace kept in a folder shows its link all the time */
+.ws-link.linked { color: var(--accent); }
+.ws-link.trouble { color: var(--orange); }
+
+.sidebar-section-actions { display: flex; align-items: center; gap: 2px; }
+#open-workspace-btn { font-size: 12px; }
+
+/* TermiAgent role, next to a terminal's name (pane bar, tab) */
+.role-tag {
+  flex-shrink: 0;
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.4px;
+  text-transform: uppercase;
+  padding: 1px 5px;
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--text-dim);
+  border: 1px solid var(--border);
+}
+.role-tag.role-manager { color: var(--accent); border-color: var(--accent); }
 
 @keyframes pulse {
   0%, 100% { opacity: 1; }
@@ -1765,6 +1786,17 @@ body.dragging-pane .pane-bar { cursor: grabbing; }
 .pane-menu-item.pane-menu-danger { color: var(--red); }
 .pane-menu-item.pane-menu-danger:hover { background: rgba(224, 93, 93, 0.16); color: var(--red); }
 .pane-menu-sep { height: 1px; margin: 4px 6px; background: var(--border); }
+/* a line of information in a menu (the workspace folder, a sync problem) */
+.pane-menu-note {
+  max-width: 320px;
+  padding: 5px 9px 3px;
+  font-size: 11.5px;
+  color: var(--text-dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pane-menu-note.warn { color: var(--orange); white-space: normal; }
 
 /* drop-to-attach toast */
 .drop-toast {

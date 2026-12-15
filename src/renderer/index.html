@@ -23,7 +23,10 @@
       </div>
       <div class="sidebar-section-title">
         <span>WORKSPACES</span>
-        <button id="new-workspace-btn" class="icon-btn" title="New workspace">+</button>
+        <span class="sidebar-section-actions">
+          <button id="open-workspace-btn" class="icon-btn" title="Open a workspace from a folder (.termivin, synced through git)">📂</button>
+          <button id="new-workspace-btn" class="icon-btn" title="New workspace">+</button>
+        </span>
       </div>
       <div id="workspace-list"></div>
       <div id="sidebar-footer">
@@ -87,6 +90,14 @@
       <div class="form-row" id="nt-mode-row">
         <label>Permission mode <span class="hint">(Shift+Tab also cycles it in the session)</span></label>
         <select id="nt-mode"></select>
+      </div>
+      <div class="form-row" id="nt-role-row">
+        <label>TermiAgent role <span class="hint">(a manager agent runs the workers, so you talk to one terminal)</span></label>
+        <select id="nt-role">
+          <option value="">None — a terminal you work in yourself</option>
+          <option value="worker">Worker — owns this folder, takes tasks from the manager</option>
+          <option value="manager">Manager — the one agent you talk to; it runs the workers</option>
+        </select>
       </div>
       <div class="form-row" id="nt-command-row">
         <label>Startup command</label>

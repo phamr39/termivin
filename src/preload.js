@@ -66,4 +66,16 @@ contextBridge.exposeInMainWorld('termivin', {
   onRemoteCmd: (cb) => ipcRenderer.on('remote:cmd', (e, req) => cb(req)),
   remoteCmdResult: (res) => ipcRenderer.send('remote:cmd-result', res),
   onExternalDropped: (cb) => ipcRenderer.on('external:dropped', (e, info) => cb(info)),
+
+  // TermiAgents (manager + workers) — docs/TERMIAGENT.md
+  agentLaunchInfo: (opts) => ipcRenderer.invoke('termiagent:launch-info', opts),
+  isDir: (dir) => ipcRenderer.invoke('fs:is-dir', dir),
+  // A workspace kept in a folder (.termivin/), synced through git
+  wsFilesRead: (root) => ipcRenderer.invoke('wsfiles:read', root),
+  wsFilesLink: (root, opts) => ipcRenderer.invoke('wsfiles:link', root, opts),
+  wsFilesApply: (root, changes) => ipcRenderer.invoke('wsfiles:apply', root, changes),
+  wsFilesLocalInfo: (root, cwds) => ipcRenderer.invoke('wsfiles:local-info', root, cwds),
+  wsFilesNewId: (kind, name) => ipcRenderer.invoke('wsfiles:new-id', kind, name),
+  wsFilesWatch: (roots) => ipcRenderer.send('wsfiles:watch', roots),
+  onWsFilesChanged: (cb) => ipcRenderer.on('wsfiles:changed', (e, root) => cb(root)),
 });

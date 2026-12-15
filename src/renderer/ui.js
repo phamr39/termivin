@@ -17,8 +17,24 @@ import {
   initHome, renderHome, refreshHome, pulseHomeMap, isHome, updatePeek, closePeek,
 } from './home.js';
 import { THEMES, applyThemeToDom } from './themes.js';
+import * as WsSync from './ws-sync.js';
 
 const $ = (sel) => document.querySelector(sel);
+
+// TermiAgent roles (docs/TERMIAGENT.md): what the small tag next to a
+// terminal's name says, and its tooltip.
+const ROLE_TAG = {
+  manager: { text: 'manager', title: 'Workspace manager — the one agent you talk to. Always running, with Remote Control on.' },
+  worker: { text: 'worker', title: 'Worker — owns this folder and takes its tasks from the workspace manager.' },
+};
+
+function roleTag(role) {
+  const info = ROLE_TAG[role];
+  if (!info) return null;
+  const tag = el('span', 'role-tag role-' + role, info.text);
+  tag.title = info.title;
+  return tag;
+}
 const isWin = window.termivin.platform === 'win32';
 const isMac = window.termivin.platform === 'darwin';
 
@@ -448,8 +464,18 @@ function openPaneMenu(termId, anchor) {
         : '🎧  Auto-listen for mail…';
       add(label, () => toggleAutoListen(termId, !on));
     }
-    add(meta.keepAwake ? '☀   Keep awake: ON — click to allow sleep' : '☀   Keep awake when minimized',
-      () => toggleKeepAwake(termId));
+    if (!Sleep.isManager(meta)) {
+      add(meta.keepAwake ? '☀   Keep awake: ON — click to allow sleep' : '☀   Keep awake when minimized',
+        () => toggleKeepAwake(termId));
+    }
+    // A TermiAgent is a Claude Code terminal: its role rides on Claude Code's
+    // own launch flags.
+    if (meta.type === 'claude' || meta.role) {
+      menu.appendChild(el('div', 'pane-menu-sep'));
+      if (meta.type === 'claude' && meta.role !== 'manager') add('★   Make this the workspace manager', () => changeRole(termId, 'manager'));
+      if (meta.type === 'claude' && meta.role !== 'worker') add('⚒   Make this a worker', () => changeRole(termId, 'worker'));
+      if (meta.role) add('○   Remove its TermiAgent role', () => changeRole(termId, null));
+    }
   }
   menu.appendChild(el('div', 'pane-menu-sep'));
   const cwd = meta.cwd || window.termivin.homedir;
@@ -471,6 +497,58 @@ function openPaneMenu(termId, anchor) {
     closePaneMenu();
   };
   window.addEventListener('mousedown', paneMenuOutside, true);
+}
+
+// Give a Claude Code terminal a TermiAgent role, or take it away. The role is
+// applied when the terminal starts (its session name, role prompt, permission
+// rules — and Remote Control for a manager), so a running one is restarted,
+// keeping its conversation.
+async function changeRole(termId, role) {
+  const found = S.findTerminal(termId);
+  if (!found) return;
+  const { meta, ws } = found;
+  const current = S.managerOf(ws);
+  const lines = [];
+  if (role === 'manager') {
+    lines.push(`"${meta.name}" becomes the manager of "${ws.name}": the one agent you talk to.`);
+    lines.push('It starts with the app, never sleeps, and has Remote Control on, so you reach it from the Claude app.');
+    if (current && current.id !== termId) {
+      lines.push(`"${current.name}" is the manager now and loses the role` +
+        (TM.isRunning(current.id) ? ' — it is restarted too, so its Remote Control goes off.' : '.'));
+    }
+  } else if (role === 'worker') {
+    lines.push(`"${meta.name}" becomes a worker of "${ws.name}": it owns ${shortPath(meta.cwd)} and takes its tasks from the manager.`);
+    if (!current || current.id === termId) lines.push('This workspace has no other manager yet — give one terminal that role too.');
+  } else {
+    lines.push(`"${meta.name}" becomes a plain terminal again.`);
+  }
+  const running = TM.isRunning(termId);
+  const adopts = role && !readPermissionMode(meta.command);
+  if (adopts) lines.push('Its permission mode is set to Auto, as agents run unattended.');
+  if (running) lines.push('It is restarted now to apply this. The conversation is kept.');
+  const ok = await uiConfirm(lines.join('\n\n'), {
+    title: role ? 'TermiAgent role' : 'Remove TermiAgent role',
+    okLabel: running ? 'Apply and restart' : 'Apply',
+  });
+  if (!ok) return;
+
+  S.setTerminalRole(termId, role);
+  if (adopts) {
+    meta.command = withPermissionMode(meta.command || typeInfo(meta.type).command, 'auto');
+    meta.restoreCommand = withPermissionMode(meta.restoreCommand || typeInfo(meta.type).restoreCommand, 'auto');
+    S.scheduleSave();
+  }
+  WsSync.syncSoon(ws.id);
+  renderAll();
+  // The terminal that was the manager still runs as one until it restarts.
+  if (role === 'manager' && current && current.id !== termId && TM.isRunning(current.id)) {
+    await restartTerminal(current.id);
+  }
+  if (running) await restartTerminal(termId);
+  else if (role === 'manager') {
+    await Sleep.startManagers();
+    renderAll();
+  }
 }
 
 // Restart in place with the resume command — e.g. to pick up a Claude Code
@@ -554,8 +632,21 @@ export function renderSidebar() {
     ren.title = 'Rename workspace';
     const del = el('button', 'ws-del', '×');
     del.title = 'Delete workspace';
+    // Kept in a folder (.termivin/, synced through git) — see ws-sync.js.
+    const sync = WsSync.getStatus(ws.id);
+    const trouble = ws.root && sync && sync.state !== 'ok';
+    const link = el('button', 'ws-link' + (ws.root ? ' linked' : '') + (trouble ? ' trouble' : ''), '⛓');
+    link.title = !ws.root
+      ? 'Keep this workspace in a folder (synced through git)…'
+      : trouble
+        ? `Workspace folder: ${ws.root} — ${sync.state === 'missing' ? 'not found on this computer' : 'sync failed'}`
+        : `Workspace folder: ${ws.root}`;
+    link.addEventListener('click', (e) => {
+      e.stopPropagation();
+      openWorkspaceMenu(ws.id, link);
+    });
 
-    item.append(name, badges, ren, del);
+    item.append(name, badges, link, ren, del);
     list.appendChild(item);
 
     const startRename = () => {
@@ -568,7 +659,7 @@ export function renderSidebar() {
     };
 
     item.addEventListener('click', (e) => {
-      if (e.target === del || e.target === ren) return;
+      if (e.target === del || e.target === ren || e.target === link) return;
       const wasHome = isHome();
       if (!wasHome && ws.id === S.getState().activeWorkspaceId) return; // keep DOM stable so dblclick-rename works
       S.getState().appView = 'ws';
@@ -649,6 +740,122 @@ export function renderSidebar() {
         renderAll();
       }
     });
+  }
+}
+
+// ------------------------------------------------- workspace in a folder
+// The ⛓ button of a workspace: link it to a folder, or look after the link.
+
+function openWorkspaceMenu(wsId, anchor) {
+  const reopening = paneMenuTermId === 'ws:' + wsId;
+  closePaneMenu();
+  if (reopening) return;
+  const ws = S.getWorkspace(wsId);
+  if (!ws) return;
+
+  const menu = el('div', 'pane-menu');
+  const add = (label, fn, cls) => {
+    const item = el('button', 'pane-menu-item' + (cls ? ' ' + cls : ''), label);
+    item.addEventListener('click', () => {
+      closePaneMenu();
+      fn();
+    });
+    menu.appendChild(item);
+  };
+
+  if (!ws.root) {
+    add('📁  Keep this workspace in a folder…', () => linkWorkspaceToFolder(wsId));
+  } else {
+    const where = el('div', 'pane-menu-note', shortPath(ws.root));
+    where.title = ws.root;
+    menu.appendChild(where);
+    const st = WsSync.getStatus(wsId);
+    if (st && st.state === 'missing') menu.appendChild(el('div', 'pane-menu-note warn', 'Folder not found on this computer'));
+    if (st && st.state === 'error') menu.appendChild(el('div', 'pane-menu-note warn', 'Sync failed: ' + (st.errors[0] || 'unknown error')));
+    if (st && st.state === 'ok' && st.errors.length) {
+      menu.appendChild(el('div', 'pane-menu-note warn', `${st.errors.length} file(s) could not be read: ${st.errors[0]}`));
+    }
+    if (st && st.state === 'ok' && st.missing && st.missing.length) {
+      menu.appendChild(el('div', 'pane-menu-note warn', 'Folder missing here for: ' + st.missing.join(', ')));
+    }
+    menu.appendChild(el('div', 'pane-menu-sep'));
+    add('⟳   Sync with the folder now', async () => {
+      await WsSync.syncNow(wsId);
+      renderAll();
+    });
+    add('📁  Open the workspace folder', () => revealFolder(ws.root));
+    add('✂   Stop keeping it in the folder', async () => {
+      const ok = await uiConfirm(
+        `Stop syncing "${ws.name}" with ${ws.root}?\n\nThe files in .termivin stay where they are, and the terminals stay here.`,
+        { title: 'Unlink workspace', okLabel: 'Stop syncing' });
+      if (ok) WsSync.unlink(wsId);
+    });
+  }
+
+  document.body.appendChild(menu);
+  paneMenuTermId = 'ws:' + wsId;
+  const r = anchor.getBoundingClientRect();
+  const w = menu.offsetWidth;
+  menu.style.left = Math.max(6, Math.min(r.left, window.innerWidth - w - 6)) + 'px';
+  menu.style.top = Math.min(r.bottom + 4, window.innerHeight - menu.offsetHeight - 6) + 'px';
+  paneMenuOutside = (e) => {
+    if (menu.contains(e.target) || e.target.closest('.ws-link')) return;
+    closePaneMenu();
+  };
+  window.addEventListener('mousedown', paneMenuOutside, true);
+}
+
+async function linkWorkspaceToFolder(wsId) {
+  const ws = S.getWorkspace(wsId);
+  if (!ws) return;
+  // Most often the folder is the repository the manager works in.
+  const manager = S.managerOf(ws);
+  const startAt = (manager && manager.cwd) || (ws.terminals[0] && ws.terminals[0].cwd) || '';
+  const root = await window.termivin.pickFolder(startAt);
+  if (!root) return;
+  try {
+    const found = await WsSync.peek(root);
+    const msg = found
+      ? `${root} already holds the workspace "${found.name}" with ${found.agents} agent(s).\n\n` +
+        `Link "${ws.name}" to it? Its agents are added here, this workspace's agents are added to the folder, ` +
+        `and this workspace takes the folder's name.`
+      : `Keep "${ws.name}" in ${root}?\n\n` +
+        'Termivin creates a .termivin folder there: the workspace\'s agents (one small file each), their knowledge base, ' +
+        'and the instructions and permission rules they start with. Commit it, and opening the folder on another ' +
+        'computer brings the same workspace back. Termivin never runs git itself.';
+    if (!(await uiConfirm(msg, { title: 'Keep workspace in a folder', okLabel: 'Link' }))) return;
+    await WsSync.link(wsId, root);
+    renderAll();
+    const running = ws.terminals.filter((t) => t.role && TM.isRunning(t.id));
+    if (running.length) {
+      await uiAlert(
+        `Linked. ${running.length} agent(s) are running with the old knowledge base and rules: ` +
+        'restart them (⋯ → Restart) to use the ones in the folder.', { title: 'Workspace linked' });
+    }
+  } catch (err) {
+    await uiAlert(String(err && err.message ? err.message : err), { title: 'Could not link the workspace' });
+  }
+}
+
+async function openWorkspaceFromFolder() {
+  const root = await window.termivin.pickFolder('');
+  if (!root) return;
+  try {
+    const found = await WsSync.peek(root);
+    if (!found) {
+      const ok = await uiConfirm(
+        `${root} holds no workspace yet (no .termivin folder).\n\nCreate a new workspace there?`,
+        { title: 'Open workspace from folder', okLabel: 'Create' });
+      if (!ok) return;
+    }
+    const name = root.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || 'Workspace';
+    const { ws } = await WsSync.openFolder(root, name);
+    S.getState().appView = 'ws';
+    S.setActiveWorkspace(ws.id);
+    renderAll();
+    autoRestoreWorkspace(ws.id);
+  } catch (err) {
+    await uiAlert(String(err && err.message ? err.message : err), { title: 'Could not open the workspace' });
   }
 }
 
@@ -769,6 +976,8 @@ export function renderTabs() {
     const close = el('span', 'tab-close', '×');
     close.title = 'Close & remove terminal';
     tab.append(dot, icon, name, close);
+    const tag = t.external ? null : roleTag(t.role);
+    if (tag) tab.insertBefore(tag, close);
     bar.appendChild(tab);
 
     tab.addEventListener('click', (e) => {
@@ -1408,6 +1617,22 @@ export function updatePanes() {
     rt.pane.querySelector('.pane-bar .dot').className = 'dot st-' + st;
     const nameEl = rt.pane.querySelector('.pane-name');
     if (nameEl && nameEl.textContent !== t.name) nameEl.textContent = t.name;
+    // TermiAgent role tag, right after the name.
+    if (nameEl) {
+      const role = t.external ? null : t.role || null;
+      let tag = nameEl.parentElement.querySelector('.role-tag');
+      if (tag && tag.dataset.role !== (role || '')) {
+        tag.remove();
+        tag = null;
+      }
+      if (role && !tag) {
+        tag = roleTag(role);
+        if (tag) {
+          tag.dataset.role = role;
+          nameEl.parentElement.insertBefore(tag, nameEl.nextSibling);
+        }
+      }
+    }
     // Auto-listen indicator on the pane bar — a small 🎧 that follows the
     // name element. Purely visual; the toggle lives in the pane's ⋯ menu.
     if (nameEl) {
@@ -2190,9 +2415,18 @@ export function setupModal() {
     $('#nt-command').value = info.command || '';
     $('#nt-restore').value = info.restoreCommand || '';
     modeSel.value = '';
+    $('#nt-role').value = '';
     syncModeRow(typeSel.value);
   };
   typeSel.addEventListener('change', applyPreset);
+
+  // An agent works unattended: picking a role moves "ask each time" to Auto.
+  $('#nt-role').addEventListener('change', () => {
+    if ($('#nt-role').value && !modeSel.value) {
+      modeSel.value = 'auto';
+      modeSel.dispatchEvent(new Event('change'));
+    }
+  });
 
   // The mode drives the two command fields rather than being stored separately:
   // the flag then travels with the command through save/restore and clone, with
@@ -2229,6 +2463,15 @@ export function setupModal() {
 // any other type.
 function syncModeRow(type) {
   $('#nt-mode-row').classList.toggle('hidden', !supportsPermissionMode(type));
+  // A TermiAgent is a Claude Code terminal (its role rides on Claude Code's
+  // own flags), and a workspace has one manager.
+  $('#nt-role-row').classList.toggle('hidden', type !== 'claude');
+  const manager = S.managerOf(S.activeWorkspace());
+  const opt = $('#nt-role').querySelector('option[value="manager"]');
+  opt.disabled = !!manager;
+  opt.textContent = manager
+    ? `Manager — "${manager.name}" already is (change it from a terminal's ⋯ menu)`
+    : 'Manager — the one agent you talk to; it runs the workers';
 }
 
 // prefill: clone flow — seed the fields from an existing terminal instead of
@@ -2251,6 +2494,7 @@ export function openModal(prefill = null) {
   $('#nt-cwd').value = (prefill && prefill.cwd) || lastUsedCwd || window.termivin.homedir;
   $('#nt-autorestore').checked = prefill ? prefill.autoRestore !== false : true;
   $('#nt-mode').value = readPermissionMode($('#nt-command').value);
+  $('#nt-role').value = '';
   syncModeRow(type);
   $('#nt-name').focus();
 }
@@ -2270,6 +2514,8 @@ async function createFromModal() {
   const name = $('#nt-name').value.trim() || $('#nt-name').placeholder;
   const cwd = $('#nt-cwd').value.trim() || window.termivin.homedir;
   lastUsedCwd = cwd;
+  let role = type === 'claude' ? $('#nt-role').value || null : null;
+  if (role === 'manager' && S.managerOf(ws)) role = null;
 
   const meta = S.addTerminal(ws.id, {
     name,
@@ -2279,10 +2525,12 @@ async function createFromModal() {
     command: $('#nt-command').value.trim(),
     restoreCommand: $('#nt-restore').value.trim(),
     autoRestore: $('#nt-autorestore').checked,
+    role,
   });
   closeModal();
   ws.view = 'canvas';
   await TM.spawnTerminal(meta, { useRestore: false });
+  if (role) WsSync.syncSoon(ws.id);
   renderAll();
   TM.focusTerminal(meta.id);
 }
@@ -2643,6 +2891,8 @@ export function setupChrome() {
       });
     }
   });
+
+  $('#open-workspace-btn').addEventListener('click', openWorkspaceFromFolder);
 
   for (const btn of document.querySelectorAll('#view-toggle .seg-btn')) {
     btn.addEventListener('click', () => {

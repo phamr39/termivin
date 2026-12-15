@@ -722,7 +722,23 @@ async function handle(req, res) {
     return sendMessages(res, me, space, messages);
   }
 
+  // Routes that are not about messaging (TermiAgents: src/termiagent.js) —
+  // same server, same per-terminal token, so the CLI needs nothing new.
+  if (extension) {
+    const r = await extension({
+      route, method: req.method, me, query: parsed.searchParams, readBody: () => readBody(req),
+    });
+    if (r) return send(res, r.code || 200, r.body);
+  }
+
   return send(res, 404, { error: 'no such route' });
+}
+
+let extension = null;
+
+// handler({ route, method, me, query, readBody }) → { code, body } | null
+function setExtension(handler) {
+  extension = typeof handler === 'function' ? handler : null;
 }
 
 // --- snapshots for the renderer -------------------------------------------
@@ -869,5 +885,5 @@ function stop() {
 
 module.exports = {
   start, stop, setRoster, info, pendingCount, agentToken, ownerSend,
-  stats, createTopic, updateTopic, deleteTopic,
+  stats, createTopic, updateTopic, deleteTopic, setExtension,
 };

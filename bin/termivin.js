@@ -46,6 +46,19 @@ Agent bus (run these from inside a Termivin terminal):
   topic <name>      Create a topic here        [--rep <agent-name>]
                     (its representative speaks for this workspace to the outside)
 
+TermiAgents (a workspace's manager agent and its workers):
+  context           Who am I: role, session name, manager, knowledge base, workers
+  workers           The workers of this workspace and their state
+  spawn             Open a worker for a repo/folder     --cwd <folder> [--name N]
+                    (manager only; one worker per folder, three new ones per conversation)
+  spawn-extra       The same past that limit — the owner is asked first
+  wake <worker>     Start a worker that is not running
+  approvals         Questions waiting on the workers' screens
+  approve <worker> <option> --prompt "<question>"
+                    Answer one — the owner is asked first
+  allow <worker> "<action>"
+                    Type the owner's approval of an action into a worker — the owner is asked first
+
 Options:
   -h, --help        Show this help and exit
   -v, --version     Print the installed version and exit
@@ -258,6 +271,13 @@ function main() {
   }
   if (cmd === '__update-after-quit') {
     return updateAfterQuit(argv[1], argv.slice(2));
+  }
+  // A word that is not a command is a typo, or a command of a newer version
+  // than this one: say so instead of quietly launching the app (an agent would
+  // read "Termivin launched." as its command having worked).
+  if (cmd && !cmd.startsWith('-')) {
+    console.error(`Unknown command: ${cmd}. Run "termivin --help" for the list (this is Termivin ${pkg.version}).`);
+    return 1;
   }
   return launch();
 }

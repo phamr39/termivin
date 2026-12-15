@@ -6,6 +6,7 @@
 import { defaultShell, detectApproval, approvalKeys, typeInfo, isAgentType } from './presets.js';
 import { findTerminal, scheduleSave, getState } from './state.js';
 import { themeInfo } from './themes.js';
+import { isClaudeCommand, sessionName, withRoleFlags } from '../shared/agent-launch.js';
 
 const runtimes = new Map(); // termId -> rt
 const listeners = new Set(); // status-change subscribers
@@ -293,6 +294,15 @@ export async function spawnTerminal(meta, { useRestore = false, replay = useRest
   // Size the terminal to its pane BEFORE spawning the PTY. Panes keep their
   // layout even when hidden, so fit() works here — and it avoids a post-spawn
   // resize, which makes ConPTY repaint the viewport (wiping the replay).
+  // A pane that was never on screen (its workspace has not been opened yet —
+  // a manager started with the app, a worker opened by its manager) has no
+  // size of its own yet: give it its saved one first.
+  if (!rt.pane.style.width && meta.layout) {
+    rt.pane.style.left = meta.layout.x + 'px';
+    rt.pane.style.top = meta.layout.y + 'px';
+    rt.pane.style.width = meta.layout.w + 'px';
+    rt.pane.style.height = meta.layout.h + 'px';
+  }
   try { rt.fit.fit(); } catch {}
 
   const shell = meta.shell || defaultShell();
@@ -324,6 +334,43 @@ export async function spawnTerminal(meta, { useRestore = false, replay = useRest
     scheduleSave();
   }
   if (runtimes.get(meta.id) !== rt) return { ok: false, error: 'terminal closed' };
+
+  // A TermiAgent (manager or worker) is Claude Code plus its role's launch
+  // flags: session name, role prompt, permission rules, the knowledge base —
+  // and Remote Control for a manager. Added here, at every start, so a rename
+  // or a newly linked workspace folder applies without editing the command.
+  if (meta.role && isClaudeCommand(command) && window.termivin.agentLaunchInfo) {
+    const home = findTerminal(meta.id);
+    // main falls back to the home folder when cwd is missing — fine for a
+    // shell, wrong for an agent that owns one specific repository.
+    if (!(await window.termivin.isDir(meta.cwd))) {
+      if (runtimes.get(meta.id) !== rt) return { ok: false, error: 'terminal closed' };
+      rt.running = false;
+      rt.exitCode = -1;
+      rt.xterm.write(`\r\n\x1b[31mFolder not found on this computer: ${meta.cwd}\x1b[0m\r\n` +
+        '\x1b[90mClone or move the repository there, or edit this terminal\'s folder, then start it again.\x1b[0m\r\n');
+      emit(meta.id);
+      return { ok: false, error: 'folder not found: ' + meta.cwd };
+    }
+    const info = home
+      ? await window.termivin.agentLaunchInfo({ spaceId: home.ws.id, role: meta.role, root: home.ws.root || null })
+      : null;
+    if (runtimes.get(meta.id) !== rt) return { ok: false, error: 'terminal closed' };
+    if (info) {
+      // The name this session answers to until it restarts — a later rename of
+      // the terminal or the workspace does not reach a running Claude Code.
+      meta.agentSession = sessionName(home.ws.name, meta.name);
+      scheduleSave();
+      command = withRoleFlags(command, {
+        role: meta.role,
+        name: meta.agentSession,
+        roleFile: info.roleFile,
+        settingsFile: info.settingsFile,
+        addDirs: info.addDirs,
+        shell,
+      });
+    }
+  }
 
   if (replay && meta.savedTail && meta.savedTail.length) {
     rt.xterm.write('\x1b[90m── previous session ──\x1b[0m\r\n');
