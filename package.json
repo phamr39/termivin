@@ -126,7 +126,7 @@
     "yaml": "^2.9.1"
   },
   "optionalDependencies": {
-    "electron": "^43.1.1"
+    "electron": "^45.7.0"
   },
   "devDependencies": {
     "@electron/rebuild": "^4.2.0",
