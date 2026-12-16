@@ -129,7 +129,9 @@ it. When a question or a blocked action is yours to carry:
 
 ## Knowledge base
 
-The folder is printed by \`termivin context\`. It holds plain markdown:
+The folder is printed by \`termivin context\`. Read and write it with your file
+tools (Read, Edit, Write): they are cleared for that folder, a shell command
+there may stop and ask. It holds plain markdown:
 
 - INDEX.md — the map: what the workspace is for, which worker owns what,
   where things are.
@@ -213,7 +215,8 @@ notes in agents/<your name>.md if the file exists.
 
 Read before you start. Durable facts about your repository — how to build and
 test it, traps, conventions — go into agents/<your name>.md in the knowledge
-base folder. board.md and decisions.md belong to the manager: report, and let
+base folder. Use your file tools (Read, Edit, Write) there: they are cleared
+for that folder, a shell command there may stop and ask. board.md and decisions.md belong to the manager: report, and let
 the manager write them.
 
 Use the language the manager writes to you in.

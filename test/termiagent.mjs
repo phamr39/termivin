@@ -60,8 +60,12 @@ const worker = L.withRoleFlags('claude --model opus --permission-mode auto', {
   settingsFile: 'C:\\data\\claude-settings.json', addDirs: ['C:\\repo\\.termivin\\kb'], shell: 'powershell.exe',
 });
 check('a worker gets its name, role prompt, rules and the knowledge base',
-  worker === "claude --model opus --permission-mode auto --add-dir 'C:\\repo\\.termivin\\kb' " +
+  worker === "claude --model opus --permission-mode auto " +
+    "--allowedTools 'Read(//c/repo/.termivin/kb/**)' 'Edit(//c/repo/.termivin/kb/**)' " +
     "--append-system-prompt-file 'C:\\data\\roles\\worker.md' --settings 'C:\\data\\claude-settings.json' --name 'Ocean-TermiFast'", worker);
+// Claude Code asks "do you trust this folder?" for an --add-dir folder at every
+// start; a Read/Edit rule gives the same file access and asks nothing.
+check('the knowledge base is not an added folder: no trust question at start', !/--add-dir/.test(worker), worker);
 check('a worker started without Remote Control has no such flag', !/remote-control/.test(worker));
 const phoneWorker = L.withRoleFlags('claude --continue', {
   role: 'worker', name: '[Ocean Park] Api', roleFile: '/d/roles/worker.md', settingsFile: '/d/s.json', shell: '/bin/bash', remote: true,
@@ -72,7 +76,25 @@ const manager = L.withRoleFlags('claude --continue', {
   role: 'manager', name: 'Ocean-Boss', roleFile: '/d/roles/manager.md', settingsFile: '/d/s.json', addDirs: ['/d/kb'], shell: '/bin/bash',
 });
 check('a manager gets Remote Control under its session name, whatever is passed', manager.endsWith("--name 'Ocean-Boss' --remote-control 'Ocean-Boss'"), manager);
-check('the variadic --add-dir is closed by another flag before the name', /--add-dir '\/d\/kb' --append-system-prompt-file/.test(manager), manager);
+check('the variadic rule list is closed by another flag before the name',
+  /--allowedTools 'Read\(\/\/d\/kb\/\*\*\)' 'Edit\(\/\/d\/kb\/\*\*\)' --append-system-prompt-file/.test(manager), manager);
+
+check('folder rule: a Windows drive path', L.folderRule('C:\\Users\\An\\AppData\\Roaming\\Termivin\\termiagent\\kb\\ws_1') ===
+  '//c/Users/An/AppData/Roaming/Termivin/termiagent/kb/ws_1/**');
+check('folder rule: forward slashes, a space, a trailing slash', L.folderRule('D:/Work/My Repo/.termivin/kb/') === '//d/Work/My Repo/.termivin/kb/**');
+check('folder rule: a POSIX path', L.folderRule('/Users/an/repo/.termivin/kb') === '//Users/an/repo/.termivin/kb/**');
+for (const bad of ['\\\\nas\\share\\kb', 'kb', './kb', '', '/', 'C:\\', 'C:\\Program Files (x86)\\kb', '/home/u/a[1]/kb', '/home/u/x*/kb', '/home/u/a,b/kb', '/home/u/a\\b']) {
+  check('folder rule: none for ' + JSON.stringify(bad), L.folderRule(bad) === null, L.folderRule(bad));
+}
+const share = L.withRoleFlags('claude', {
+  role: 'worker', name: '[W] A', roleFile: 'C:\\d\\worker.md', addDirs: ['C:\\k\\kb', '\\\\nas\\share\\kb'], shell: 'cmd.exe',
+});
+check('a folder that cannot be a rule still goes through --add-dir, the others by rule',
+  share === 'claude --add-dir "\\\\nas\\share\\kb" --allowedTools "Read(//c/k/kb/**)" "Edit(//c/k/kb/**)" ' +
+    '--append-system-prompt-file "C:\\d\\worker.md" --name "[W] A"', share);
+const spaced = L.withRoleFlags('claude', { role: 'worker', name: 'n', roleFile: '/r.md', addDirs: ["/Users/o'neil b/kb"], shell: '/bin/zsh' });
+check('a rule with a space and a quote survives the shell',
+  spaced.includes(`--allowedTools 'Read(//Users/o'\\''neil b/kb/**)' 'Edit(//Users/o'\\''neil b/kb/**)' --append`), spaced);
 check('no role → command untouched', L.withRoleFlags('claude --model opus', { role: null, name: 'x' }) === 'claude --model opus');
 check('not Claude Code → command untouched', L.withRoleFlags('codex', { role: 'worker', name: 'x', roleFile: '/r' }) === 'codex');
 

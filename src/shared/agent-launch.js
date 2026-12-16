@@ -66,6 +66,23 @@ export function quoteArg(value, shell) {
   return "'" + v.replace(/'/g, "'\\''") + "'";
 }
 
+// A folder as the path of a Claude Code permission rule: everything below it.
+// Rules write an absolute path as //<path>, a Windows drive as //c/<path>.
+// Returns null where the path cannot be written as a rule without a doubt
+// (a network share, a relative path, characters that mean something in a
+// pattern or would end the rule early).
+export function folderRule(dir) {
+  const raw = String(dir || '').trim();
+  let p = null;
+  const drive = /^([A-Za-z]):[\\/](.*)$/.exec(raw);
+  if (drive) p = '//' + drive[1].toLowerCase() + '/' + drive[2].replace(/\\/g, '/');
+  else if (/^\/[^/]/.test(raw) && !raw.includes('\\')) p = '/' + raw;
+  if (!p) return null;
+  p = p.replace(/\/+$/, '');
+  if (/[*?[\]{}(),]/.test(p) || p.length < 4) return null;
+  return p + '/**';
+}
+
 const CLAUDE_CMD = /^\s*claude(\.exe|\.cmd)?(\s|$)/i;
 
 export function isClaudeCommand(command) {
@@ -79,7 +96,12 @@ export function isClaudeCommand(command) {
 //   roleFile     instructions appended to the system prompt
 //   settingsFile permission rules for agents (who may message whom, what asks)
 //   addDirs      folders outside the terminal's own that it may read and write
-//                (the knowledge base)
+//                (the knowledge base). Granted as Read/Edit rules, not with
+//                --add-dir: Claude Code asks "do you trust this folder?" for
+//                an added folder at every start, because it would load that
+//                folder's skills, commands and git settings. A rule gives the
+//                file tools access and loads nothing, so there is nothing to
+//                ask. --add-dir remains for a path that cannot be a rule.
 //   remote       start with Remote Control, under the same name: the owner
 //                chats with a manager, and answers any agent's permission
 //                questions, from the Claude app (see hasRemoteControl). A
@@ -89,9 +111,16 @@ export function withRoleFlags(command, { role, name, roleFile, settingsFile, add
   if (!isRole(role) || !isClaudeCommand(base)) return base;
   const q = (v) => quoteArg(v, shell);
   const parts = [base];
-  // --add-dir takes a list: keep it ahead of another flag so it ends there.
-  const dirs = addDirs.filter(Boolean);
-  if (dirs.length) parts.push('--add-dir ' + dirs.map(q).join(' '));
+  const rules = [];
+  const added = [];
+  for (const d of addDirs.filter(Boolean)) {
+    const rule = folderRule(d);
+    if (rule) rules.push(`Read(${rule})`, `Edit(${rule})`);
+    else added.push(d);
+  }
+  // Both flags take a list: keep them ahead of another flag so it ends there.
+  if (added.length) parts.push('--add-dir ' + added.map(q).join(' '));
+  if (rules.length) parts.push('--allowedTools ' + rules.map(q).join(' '));
   if (roleFile) parts.push('--append-system-prompt-file ' + q(roleFile));
   if (settingsFile) parts.push('--settings ' + q(settingsFile));
   if (name) parts.push('--name ' + q(name));

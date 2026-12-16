@@ -3,6 +3,12 @@
 All notable changes to Termivin are documented here.
 Format loosely follows [Keep a Changelog](https://keepachangelog.com/); versions follow [SemVer](https://semver.org/).
 
+## [0.7.2] — 2026-12-16
+
+### Fixed
+- **An agent no longer asks "is this a directory you trust?" at every start.** Since Claude Code 2.1.348, a folder passed with `--add-dir` is questioned each time a session starts, and the answer only lasts for that session — so a manager or worker stopped on *Adding a new directory: …\\termiagent\\kb\\…* after every restart. Agents now get the knowledge base as a pair of permission rules for the file tools (`--allowedTools 'Read(//<kb>/**)' 'Edit(//<kb>/**)'`) instead: the same access, and nothing is loaded from the folder, so Claude Code has nothing to ask. A folder that cannot be written as a rule (a network share, or a path with `( ) [ ] { } * ? ,`) still goes through `--add-dir`.
+- The role instructions tell agents to use their file tools in the knowledge base (a shell command there may stop and ask).
+
 ## [0.7.1] — 2026-12-15
 
 ### Added

@@ -21,7 +21,7 @@ manager, and carry a worker's on-screen question to the manager.
 | The owner answers any agent's permission question from a phone | Remote Control again, on every agent, each under the name `[Workspace] Terminal` |
 | An agent knows its role | `--append-system-prompt-file <role file>` |
 | What agents may do without asking | `--settings <file>`: `allow` rules for `SendMessage` and the routine `termivin` commands, `ask` rules for the three that carry the owner's decision |
-| Agents share knowledge | A folder of markdown, added to every agent with `--add-dir` |
+| Agents share knowledge | A folder of markdown every agent may read and write (a `Read`/`Edit` permission rule) |
 | Manager opens, starts, stops, restarts, removes a worker | `termivin spawn`, `wake`, `stop`, `restart`, `remove` → the app |
 | A worker's question reaches the owner when the phone cannot show it | `termivin approvals` / `approve` / `allow` → the app, through the manager |
 | The workspace on another computer | `.termivin/` in a repository, synced by git |
@@ -70,10 +70,18 @@ At every start, a terminal with a role gets these flags appended to its command
 (`src/shared/agent-launch.js`):
 
 ```
-claude … --add-dir <kb> --append-system-prompt-file <role.md> --settings <claude-settings.json>
+claude … --allowedTools 'Read(//<kb>/**)' 'Edit(//<kb>/**)'   # the knowledge base
+         --append-system-prompt-file <role.md> --settings <claude-settings.json>
          --name '[Workspace] Terminal'            # the address other sessions use
          --remote-control '[Workspace] Terminal'  # the manager always; workers unless "manager only"
 ```
+
+The knowledge base is granted as a pair of permission rules for the file tools,
+not with `--add-dir`. Claude Code asks "is this a directory you trust?" for an
+added folder at every start, because it would load that folder's skills,
+commands and git settings; a rule loads nothing from the folder, so there is no
+question. (A path that cannot be written as a rule — a network share, or one
+with `( ) [ ] { } * ? ,` in it — still goes through `--add-dir`.)
 
 - **Manager**: starts with the app (every workspace's, not just the open one),
   never sleeps, has Remote Control on. It is the exception to "nothing starts
