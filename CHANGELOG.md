@@ -3,6 +3,19 @@
 All notable changes to Termivin are documented here.
 Format loosely follows [Keep a Changelog](https://keepachangelog.com/); versions follow [SemVer](https://semver.org/).
 
+## [0.7.3] — 2026-12-20
+
+### Changed
+- **The dashboard map says at a glance which terminals run.** A chip used to show its state with one small dot, while its outline said whether it was "on the bus" — so a stopped worker looked exactly like a running one. Now a running terminal is a lit, filled chip (blue while it works, amber and pulsing when it waits for an approval) and one that does not run is a ghost: dashed outline, no pins, an empty ring for the LED. The state is also written on the chip — *working, idle, approval, off, asleep, exited* — so colour is never the only cue, and the legend explains the ghost. The home overview draws a workspace where nothing runs the same way.
+- **Chips never overlap.** The map keeps its ring when every chip fits on it and switches to rows when not (a narrow map half, many terminals); rows that need more height make the map scroll instead of shrinking. Links between chips in rows travel through the gaps between them.
+- **"Agent messages" is the first card of the side column, and worth reading.** Each message shows who wrote to whom, when, and the first line of what was said (it used to be a one-line "A → B" at the bottom of the column, the text only in a tooltip). The coloured edge tells work handed out by the manager from a worker's report and from agents asking each other. Hover a message to light its two chips on the map; click to replay it. A new message slides in once; the list is not rebuilt on every refresh, so it stays where you scrolled it.
+- **The agent bus is folded away where it is not used.** *Awaiting reply* and *Topics* are now one **Agent bus** card, folded to a line in a workspace of Claude Code agents (they message each other directly) and open by itself where Codex or another kind of agent makes the bus matter. A click folds or opens it and the workspace remembers; folded, it still shows how much mail is waiting. The *Off bus* filter and the *Connect* / *Auto-listen* bulk actions follow the same rule.
+
+### Fixed
+- **Chips on the home map lost their body after you had opened a workspace dashboard.** Both maps used the same SVG filter ids; with the workspace's map hidden, the home map's chips pointed at a filter that was not rendered and were drawn as pins and text only. Each map now has its own.
+- A link between two chips straight above each other was not drawn (a filtered SVG path without width).
+- The manager's name in the dashboard chat bar was cut ("Bo…") before the status line next to it gave way.
+
 ## [0.7.2] — 2026-12-16
 
 ### Fixed

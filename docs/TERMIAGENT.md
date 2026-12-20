@@ -47,6 +47,37 @@ Codex terminals cannot take a role yet: the role rides on Claude Code flags.
 A workspace without a manager shows how to get one in that panel: create a new
 terminal with the role, or give it to an existing Claude Code terminal.
 
+## Reading the dashboard
+
+**The map: does it run?** A chip says first of all whether its terminal runs.
+
+| Chip | Word on it | Means |
+|---|---|---|
+| Lit, blue border and glow | `WORKING` | running, producing output |
+| Lit, the map's own colour | `IDLE` | running, waiting for input |
+| Lit, amber, pulsing | `APPROVAL` | running, stopped on a permission question |
+| Ghost: dashed outline, no pins, empty LED | `OFF` | not running |
+| Ghost | `ASLEEP` | not running: minimized, starts again when you open it |
+| Ghost, red LED ring | `EXITED` | not running: its process ended |
+
+The role (*manager*, *worker*) stays on the left of that word. Chips sit on a
+ring when the map has room for one, and in rows when it does not — a narrow
+map, or many terminals. No chip ever covers another; rows that need more
+height make the map scroll. The home overview draws workspaces the same way: a
+workspace where nothing runs is a ghost.
+
+**Agent messages** is the first card of the side column: who wrote to whom,
+when, and the first line of what was said, newest on top. The coloured edge
+tells the kind apart — the manager handing out work (accent), a worker
+reporting to the manager (green), agents asking each other (neutral). Hover a
+message to light its two chips and the trace between them on the map; click it
+to replay the signal. A new message slides in once; the list is otherwise
+left alone, so it stays where you scrolled it.
+
+Then come **Terminals** (counts, filter, per-terminal CPU and memory, the ✓ ✗
+buttons of a waiting approval), **Tokens today**, and the folded **Agent bus**
+(see [the bus is for Codex](#claude-code-agents-talk-through-claude-code-the-bus-is-for-codex)).
+
 ## Roles
 
 Set when creating a terminal (**New terminal → TermiAgent role**), from a
@@ -166,10 +197,15 @@ What follows from that:
   receive `SendMessage`. Nothing pushes bus mail into a session, so the agent
   is told to run `termivin recv` before it reports.
 - A Claude Code pane shows the 🔗 connect button, and the dashboard offers
-  *Connect to bus*, only when its workspace has a non-Claude agent. Without
-  one, a Claude Code terminal with no role is labelled *no TermiAgent role*
-  instead of "off the bus": a role is what gives it a name the others can
-  write to.
+  *Connect to bus*, *Auto-listen* and the *Off bus* filter, only when its
+  workspace has a non-Claude agent. Without one, a Claude Code terminal with
+  no role is labelled *no role* instead of "off the bus": a role is what gives
+  it a name the others can write to.
+- For the same reason the dashboard's **Agent bus** card (mail waiting for an
+  agent, topics) is folded to one line in a workspace of Claude Code agents.
+  It opens by itself where another kind of agent makes the bus matter; a click
+  on its title folds or opens it, and the workspace remembers your choice.
+  Folded, it still shows how much mail is waiting.
 
 Claude Code delivers these messages without the app seeing them, so the
 permission file also carries a `PostToolUse` hook on `SendMessage` that runs

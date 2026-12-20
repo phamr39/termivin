@@ -77,7 +77,8 @@ const info = () => page.evaluate((id) => {
     split: S.activeWorkspace().dashChatSplit ?? null,
     cols: (() => { const rt2 = TM.getRuntime(id); return rt2 && rt2.xterm ? rt2.xterm.cols : 0; })(),
     mapText: map ? map.textContent : '',
-    offBus: map ? map.querySelectorAll('.bm-off').length : -1,
+    lit: map ? [...map.querySelectorAll('.bm-running .bm-node-name')].map((e) => e.textContent) : [],
+    ghosts: map ? [...map.querySelectorAll('.bm-stopped .bm-node-name')].map((e) => e.textContent) : [],
     status: TM.getStatus(id),
     preview: Array.isArray(preview) ? preview.join('\n') : String(preview),
     view: S.activeWorkspace().view,
@@ -117,16 +118,18 @@ const bar = async () => page.evaluate(() => {
 let b0 = await bar();
 check('there is a bar to drag between them', b0.visible && b0.w >= 5, b0);
 const before = await info();
+// as far as the map's minimum width allows in this window (240px), 160px at most
+const dx = Math.max(40, Math.min(160, before.mapW - 250));
 await page.mouse.move(b0.x, b0.y);
 await page.mouse.down();
-await page.mouse.move(b0.x + 60, b0.y + 4, { steps: 4 });
-await page.mouse.move(b0.x + 160, b0.y + 8, { steps: 6 });
+await page.mouse.move(b0.x + Math.round(dx * 0.4), b0.y + 4, { steps: 4 });
+await page.mouse.move(b0.x + dx, b0.y + 8, { steps: 6 });
 let mid = await info();
-check('while dragging, the chat already follows the bar', mid.chatW > before.chatW + 120, [before.chatW, mid.chatW]);
+check('while dragging, the chat already follows the bar', mid.chatW > before.chatW + dx - 40, [before.chatW, mid.chatW, dx]);
 await page.mouse.up();
 await wait(700);
 i = await info();
-check('dragging right widens the chat and narrows the map', i.chatW >= before.chatW + 150 && i.mapW <= before.mapW - 150, [before.chatW, i.chatW, before.mapW, i.mapW]);
+check('dragging right widens the chat and narrows the map', i.chatW >= before.chatW + dx - 10 && i.mapW <= before.mapW - dx + 10, [before.chatW, i.chatW, before.mapW, i.mapW, dx]);
 check('the new share is stored on the workspace', typeof i.split === 'number' && i.split > 0.5 && i.split < 0.86, i.split);
 check('the terminal refits to its new width', i.cols > before.cols && Math.abs(i.rect.w - i.body.w) <= 2, [before.cols, i.cols, i.rect, i.body]);
 check('the pane is still docked and typing still works after a drag', i.parent === 'wsdash-chat-body');
@@ -172,7 +175,8 @@ i = await info();
 check('double-click goes back to half and half', i.split === 0.5 && Math.abs(i.chatW - i.mainW / 2) <= 6, [i.split, i.chatW, i.mainW]);
 await page.evaluate((id) => window.__termivin.TM.focusTerminal(id), ids.boss);
 await shot('chat-1b-split');
-check('TermiAgents are drawn by role, not as "off the bus"', /manager/.test(i.mapText) && /worker/.test(i.mapText) && !/off the bus/.test(i.mapText) && i.offBus === 0, [i.mapText, i.offBus]);
+check('TermiAgents are drawn by role, not as "off the bus"', /manager/.test(i.mapText) && /worker/.test(i.mapText) && !/off the bus/.test(i.mapText), i.mapText);
+check('the map tells the running manager from a worker that was never started', i.lit.includes('Boss') && i.ghosts.includes('Coder') && !i.ghosts.includes('Boss'), [i.lit, i.ghosts]);
 check('no "connect to the bus" note in a TermiAgent workspace', await page.evaluate(() => document.getElementById('wsdash-busnote').classList.contains('hidden')));
 await shot('chat-1-docked');
 
