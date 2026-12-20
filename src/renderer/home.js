@@ -145,6 +145,8 @@ function drawGlobalMap(stats, proc, tok) {
       icon: '▣',
       color: '#5ea0ef',
       status,
+      // nothing runs in it: the same ghost chip a stopped terminal gets
+      stopped: !c.running,
       sub: `${c.total} terminal${c.total === 1 ? '' : 's'} · ${c.running} running`,
       sub2: `${fmtPct(cpu)} · ${fmtMem(mem)}` + (tks.claude ? ` · ✳ ${fmtTokens(tks.claude)}` : ''),
       badge: c.approval ? String(c.approval) : null,

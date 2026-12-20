@@ -1,7 +1,7 @@
 {
   "name": "termivin",
   "productName": "Termivin",
-  "version": "0.7.2",
+  "version": "0.7.3",
   "description": "Workspace manager for terminals, optimized for AI CLI clients (Claude Code, Codex)",
   "keywords": [
     "terminal",
@@ -28,7 +28,7 @@
     "prestart": "node src/mac-app-name.js",
     "start": "electron .",
     "start:debug": "electron . --remote-debugging-port=9222",
-    "test": "node test/ci-check.mjs && node test/unit.mjs && node test/hub.mjs && node test/turns.mjs && node test/media.mjs && node test/auto-listen.mjs && node test/sleep.mjs && node test/bus.mjs && node test/workspace-files.mjs && node test/termiagent.mjs && node test/ws-sync.mjs",
+    "test": "node test/ci-check.mjs && node test/unit.mjs && node test/hub.mjs && node test/turns.mjs && node test/media.mjs && node test/auto-listen.mjs && node test/sleep.mjs && node test/bus.mjs && node test/workspace-files.mjs && node test/termiagent.mjs && node test/ws-sync.mjs && node test/busmap.mjs",
     "test:remote": "node --disable-warning=ExperimentalWarning test/remote.mjs",
     "test:unit": "node test/unit.mjs",
     "test:e2e": "node test/smoke.mjs",
@@ -40,6 +40,8 @@
     "test:termiagent": "node test/workspace-files.mjs && node test/termiagent.mjs && node test/ws-sync.mjs",
     "test:termiagent-e2e": "node test/termiagent-e2e.mjs 9223",
     "test:manager-chat": "node test/manager-chat.mjs 9223",
+    "test:dashboard-status": "node test/dashboard-status.mjs 9223",
+    "test:busmap": "node test/busmap.mjs",
     "test:dashboards": "node test/dashboards.mjs 9223",
     "test:dock-groups": "node test/dock-groups.mjs 9223",
     "test:paste": "node test/paste.mjs 9223",

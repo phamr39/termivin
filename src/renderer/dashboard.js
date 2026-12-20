@@ -87,13 +87,20 @@ export function renderWorkspaceDashboard() {
           <span class="lg"><span class="dot st-working"></span>working</span>
           <span class="lg"><span class="dot st-idle"></span>idle</span>
           <span class="lg"><span class="dot st-approval"></span>approval</span>
+          <span class="lg"><span class="lg-off"></span>not running</span>
           <span class="lg"><span class="lg-trace"></span>messages</span>
-          <span class="lg"><span class="lg-listen"></span>listens to topic</span>
+          <span class="lg hidden" id="wsdash-lg-topic"><span class="lg-listen"></span>topic representative</span>
         </div>
         <div class="wsdash-map-empty hidden" id="wsmap-empty"></div>
       </div>
      </div>
       <aside class="wsdash-side">
+        <section class="side-card side-card-feed" id="wsdash-feed-card">
+          <div class="side-title"><span class="side-title-live"><span class="feed-live" id="wsdash-feed-live"></span>Agent messages</span>
+            <span class="side-title-count" id="wsdash-feed-count"></span>
+          </div>
+          <div class="side-feed" id="wsdash-feed"></div>
+        </section>
         <section class="side-card">
           <div class="side-title">Terminals
             <span class="side-title-count" id="wsdash-terms-shown"></span>
@@ -119,27 +126,28 @@ export function renderWorkspaceDashboard() {
           <div class="side-bulk" id="wsdash-bulk"></div>
         </section>
         <section class="side-card">
-          <div class="side-title">Awaiting reply
-            <span class="side-title-count" id="wsdash-asks-count"></span>
-          </div>
-          <div class="side-rows" id="wsdash-asks"></div>
-          <div class="side-hint">Push types <code>termivin recv --wait 60</code> into the agent — press Enter yourself to run it.</div>
-        </section>
-        <section class="side-card">
-          <div class="side-title">Topics
-            <button class="btn btn-ghost btn-sm side-title-btn" id="wsdash-newtopic">+ New</button>
-          </div>
-          <div class="side-note hidden" id="wsdash-busnote">No agent is on the bus yet — press 🔗 on an agent pane to connect it.</div>
-          <div class="side-rows" id="wsdash-topics"></div>
-          <div class="side-hint">A topic reaches every agent here; other workspaces reach only its representative.</div>
-        </section>
-        <section class="side-card">
           <div class="side-title">Tokens today</div>
           <div class="side-tokens" id="wsdash-tokens"></div>
         </section>
-        <section class="side-card side-card-feed">
-          <div class="side-title">Agent messages</div>
-          <div class="side-feed" id="wsdash-feed"></div>
+        <section class="side-card side-fold" id="wsdash-bus">
+          <button type="button" class="side-title side-fold-head" id="wsdash-bus-toggle" aria-expanded="false" aria-controls="wsdash-bus-body">
+            <span class="side-fold-name"><span class="side-fold-chev" aria-hidden="true">▸</span>Agent bus</span>
+            <span class="side-fold-sub" id="wsdash-bus-sub"></span>
+            <span class="side-title-count" id="wsdash-bus-count"></span>
+          </button>
+          <div class="side-fold-body" id="wsdash-bus-body">
+            <div class="side-subtitle">Awaiting reply
+              <span class="side-title-count" id="wsdash-asks-count"></span>
+            </div>
+            <div class="side-rows" id="wsdash-asks"></div>
+            <div class="side-hint">Push types <code>termivin recv --wait 60</code> into the agent — press Enter yourself to run it.</div>
+            <div class="side-subtitle">Topics
+              <button class="btn btn-ghost btn-sm side-title-btn" id="wsdash-newtopic">+ New</button>
+            </div>
+            <div class="side-note hidden" id="wsdash-busnote">No agent is on the bus yet — press 🔗 on an agent pane to connect it.</div>
+            <div class="side-rows" id="wsdash-topics"></div>
+            <div class="side-hint">A topic reaches every agent here; other workspaces reach only its representative.</div>
+          </div>
         </section>
       </aside>
     </div>`;
@@ -180,6 +188,12 @@ export function renderWorkspaceDashboard() {
     const res = await window.termivin.busTopicCreate({ name, spaceId: ws.id });
     if (!res.ok) await hooks.uiAlert(res.error, { title: 'Could not create topic' });
     refreshWorkspaceDashboard(true);
+  });
+
+  document.getElementById('wsdash-bus-toggle').addEventListener('click', () => {
+    ws.dashBusOpen = document.getElementById('wsdash-bus').classList.contains('folded');
+    S.scheduleSave();
+    if (lastStats) drawBusCard(ws, lastStats);
   });
 
   document.getElementById('wsdash-chat-open').addEventListener('click', () => {
@@ -408,14 +422,18 @@ export async function refreshWorkspaceDashboard(force = false) {
     drawTiles(ws, proc);
     drawTermRows(ws, proc, tok, stats);
     drawBulkActions(ws, stats);
+    drawFeed(ws, stats);
+    drawBusCard(ws, stats);
     drawAwaitingReply(ws, stats);
     drawTopics(ws, stats);
     drawTokens(ws, tok);
-    drawFeed(ws, stats);
   } finally {
     refreshing = false;
   }
 }
+
+// A terminal that runs, whatever it is doing (see TM.getStatus).
+const RUNNING = new Set(['working', 'idle', 'approval', 'attached']);
 
 function agentInfo(stats, termId) {
   return stats.agents.find((a) => a.id === termId) || null;
@@ -444,19 +462,31 @@ function drawMap(ws, stats) {
     // a Claude Code terminal with no other kind of agent around: the bus has
     // nothing for it, so "off the bus" would be a false alarm
     const noBus = (t.type === 'claude' || !!t.role) && !busMatters(ws, t);
+    // Whether it runs is what the chip shows first (lit, or a ghost outline);
+    // the word on it says which kind: working / idle / approval when it
+    // runs, off / asleep / exited when it does not.
+    const status = TM.getStatus(t.id);
+    const stopped = !RUNNING.has(status);
+    const asleep = stopped && Sleep.isAsleep(t);
+    const state = status === 'saved' ? (asleep ? 'asleep' : 'off') : status;
+    const runs = stopped
+      ? 'not running' + (asleep ? ' — asleep, starts when you open it' : status === 'exited' ? ' — the process exited' : '')
+      : 'running — ' + (status === 'approval' ? 'waiting for an approval' : status);
+    // The bus is only worth a word where it is in use (another kind of agent
+    // in the workspace, or traces of this terminal on it).
+    const busWord = onBus ? 'on the bus' : t.external ? 'external window' : busMatters(ws, t) ? 'off the bus'
+      : noBus ? 'no role' : info.label;
     return {
       id: t.id,
       label: t.name,
       icon: info.icon,
       color: info.color,
-      status: TM.getStatus(t.id),
-      sub: t.role || role || (onBus ? 'on the bus' : t.external ? 'external window' : noBus ? 'no TermiAgent role' : 'off the bus'),
+      status,
+      state,
+      stopped,
+      sub: t.role || role || busWord,
       badge: a && a.pending ? '✉ ' + a.pending : null,
-      dim: !onBus,
-      // Distinguishes "in my workspace but not on the bus" from external chips
-      // (which are dim too but read differently — accent color + ⇄ icon).
-      offBus: !onBus && !t.external && !noBus,
-      title: `${t.name}\n${info.label}${t.role ? '\nTermiAgent ' + t.role + ' — talks through Claude Code messages' : role ? '\nrole: ' + role : ''}\nsent ${traffic.sent} · received ${traffic.recv}\n${onBus ? '' : noBus ? '(give it a TermiAgent role from its ⋯ menu to let it talk to the other Claude Code agents)\n' : '(not on the bus — press 🔗 on the pane to connect)\n'}click to open in canvas`,
+      title: `${t.name} — ${runs}\n${info.label}${t.role ? '\nTermiAgent ' + t.role + ' — talks through Claude Code messages' : role ? '\nrole: ' + role : ''}\nsent ${traffic.sent} · received ${traffic.recv}\n${onBus ? '' : noBus ? '(give it a TermiAgent role from its ⋯ menu to let it talk to the other Claude Code agents)\n' : '(not on the bus — press 🔗 on the pane to connect)\n'}click to open in canvas`,
     };
   });
 
@@ -501,6 +531,7 @@ function drawMap(ws, stats) {
       icon: '⇄',
       color: '#b48ce8',
       status: 'attached',
+      stopped: false,
       sub: 'other workspace',
       dim: true,
       title: `Cross-workspace traffic with "${x.name}"\nclick to switch there`,
@@ -531,6 +562,8 @@ function drawMap(ws, stats) {
   }
 
   map.render(nodes, hubs, links);
+  const topicLegend = document.getElementById('wsdash-lg-topic');
+  if (topicLegend) topicLegend.classList.toggle('hidden', !hubs.length);
   map.topicByName = Object.fromEntries(
     stats.topics.filter((t) => t.spaceId === ws.id).map((t) => [t.name, 'topic:' + t.id]));
 
@@ -834,8 +867,10 @@ function drawBulkActions(ws, stats) {
         for (const t of offBusAgents) await hooks.connectAgent(t.id);
       }));
   }
+  // auto-listen polls the bus: nothing to offer a Claude Code terminal that
+  // has no other kind of agent to talk to
   const listenCandidates = ws.terminals.filter(
-    (t) => isAgent(t) && TM.isRunning(t.id) && !t.autoListen);
+    (t) => isAgent(t) && TM.isRunning(t.id) && !t.autoListen && busMatters(ws, t));
   if (listenCandidates.length) {
     box.appendChild(btn(`🎧 Auto-listen on ${listenCandidates.length}`, 'btn-ghost',
       async () => {
@@ -870,6 +905,8 @@ function drawAwaitingReply(ws, stats) {
 
   const total = asks.length + mailOnly.length;
   if (countEl) countEl.textContent = total ? String(total) : '';
+  const folded = document.getElementById('wsdash-bus-count');
+  if (folded) folded.textContent = total ? String(total) : '';
   if (!total) {
     box.appendChild(el('div', 'side-empty', 'No pending questions or unread messages.'));
     return;
@@ -1011,26 +1048,113 @@ function addU(acc, u) {
   return acc;
 }
 
+// The agent bus carries mail for Codex and other agents that are not Claude
+// Code. Where a workspace has none of them its sections (mail waiting, topics)
+// stay empty, so the card is folded to one line; it opens by itself where the
+// bus is in use, and the owner's own choice wins either way. Folded, it still
+// shows how much mail is waiting.
+function busInUse(ws, stats) {
+  return ws.terminals.some((t) => busMatters(ws, t)) ||
+    !!(stats && (stats.topics || []).some((t) => t.spaceId === ws.id));
+}
+
+function drawBusCard(ws, stats) {
+  const card = document.getElementById('wsdash-bus');
+  if (!card) return;
+  const inUse = busInUse(ws, stats);
+  const open = typeof ws.dashBusOpen === 'boolean' ? ws.dashBusOpen : inUse;
+  card.classList.toggle('folded', !open);
+  const head = document.getElementById('wsdash-bus-toggle');
+  head.setAttribute('aria-expanded', String(open));
+  head.title = open
+    ? 'Fold the agent bus'
+    : 'The agent bus: mail waiting for agents, and topics. Claude Code agents do not use it — they message each other directly.';
+  document.getElementById('wsdash-bus-sub').textContent = inUse ? '' : 'for Codex and other agents';
+  // the "Off bus" filter only means something where the bus is in use
+  const chip = document.querySelector('#wsdash-chips [data-f="off-bus"]');
+  if (chip) {
+    chip.classList.toggle('hidden', !inUse);
+    if (!inUse && filterStatus === 'off-bus') {
+      filterStatus = 'all';
+      for (const c of document.querySelectorAll('#wsdash-chips .side-chip')) c.classList.toggle('active', c.dataset.f === 'all');
+    }
+  }
+}
+
+// --- agent messages -------------------------------------------------------------------
+// Who wrote to whom, newest first, with the first line of what was said. The
+// list is rebuilt only when it changes — the 1.5s tick just refreshes the ages
+// — so a new message announces itself once and a scrolled list stays put.
+const FEED_MAX = 40;
+let feedSig = '';
+const feedSeen = new Map(); // workspace id -> ts of the newest message already shown
+
 function drawFeed(ws, stats) {
   const box = document.getElementById('wsdash-feed');
-  const rows = stats.recent
-    .filter((m) => m.fromSpace === ws.id || m.toSpace === ws.id)
-    .slice(-9)
-    .reverse();
-  box.innerHTML = '';
-  if (!rows.length) {
-    box.appendChild(el('div', 'side-empty', 'No messages yet this session.'));
+  if (!box) return;
+  const all = (stats.recent || []).filter((m) => m.fromSpace === ws.id || m.toSpace === ws.id);
+  const rows = all.slice(-FEED_MAX).reverse();
+  const count = document.getElementById('wsdash-feed-count');
+  if (count) count.textContent = all.length ? String(all.length) : '';
+  const live = document.getElementById('wsdash-feed-live');
+  if (live) live.classList.toggle('on', !!rows.length && Date.now() - rows[0].ts < 15000);
+
+  const manager = S.managerOf(ws);
+  const managerId = manager ? manager.id : null;
+  const sig = [ws.id, managerId, rows.map((m) => m.ts + ':' + m.from + ':' + m.to).join(',')].join('|');
+  if (sig === feedSig && box.childElementCount) {
+    for (const w of box.querySelectorAll('.msg-when')) w.textContent = fmtAgo(Number(w.dataset.ts));
     return;
   }
+  feedSig = sig;
+  box.innerHTML = '';
+  if (!rows.length) {
+    box.appendChild(el('div', 'side-empty',
+      'No messages yet. When agents write to each other, it shows here: who, to whom, and the first line.'));
+    return;
+  }
+  const seen = feedSeen.get(ws.id);
+  feedSeen.set(ws.id, rows[0].ts);
+  const termIds = new Set(ws.terminals.map((t) => t.id));
+  // an end outside this workspace is its workspace's chip on the map
+  const onMap = (id, space) => (termIds.has(id) ? id : space && space !== ws.id ? 'ext:' + space : null);
+
   for (const m of rows) {
-    const row = el('div', 'feed-row');
-    const when = el('span', 'feed-when', fmtAgo(m.ts));
-    const what = el('span', 'feed-what');
-    const topic = m.topic ? ` #${m.topic}` : '';
-    const cross = m.fromSpace !== m.toSpace ? ' ⇄' : '';
-    what.textContent = `${m.fromName} → ${m.toName}${topic}${cross}`;
-    if (m.subject) what.title = m.subject;
-    row.append(when, what);
+    // manager → worker hands out work, worker → manager reports, the rest is
+    // agents asking each other: three colours on the row's edge
+    const kind = managerId && m.from === managerId ? 'task' : managerId && m.to === managerId ? 'report' : 'peer';
+    const row = el('div', 'msg msg-' + kind);
+    if (seen !== undefined && m.ts > seen) {
+      // announces itself once: the mark goes when the animation is over
+      row.classList.add('msg-new');
+      row.addEventListener('animationend', () => row.classList.remove('msg-new'), { once: true });
+    }
+    const head = el('div', 'msg-head');
+    const who = (id, name) => el('span', 'msg-who' + (id && id === managerId ? ' is-manager' : ''), name || '?');
+    head.append(who(m.from, m.fromName), el('span', 'msg-arrow', '→'), who(m.to, m.toName));
+    if (m.topic) head.append(el('span', 'msg-tag', '#' + m.topic));
+    if (m.fromSpace !== m.toSpace) head.append(el('span', 'msg-tag', 'other workspace'));
+    if (m.kind !== 'native') head.append(el('span', 'msg-tag', 'bus'));
+    const when = el('span', 'msg-when', fmtAgo(m.ts));
+    when.dataset.ts = String(m.ts);
+    head.append(when);
+    row.append(head);
+    if (m.subject) {
+      const text = el('div', 'msg-text', m.subject);
+      text.title = m.subject;
+      row.append(text);
+    }
+    // the list points at the map: hover lights the trace between the two
+    // chips, a click sends the signal down it again
+    const a = onMap(m.from, m.fromSpace);
+    const b = onMap(m.to, m.toSpace);
+    if (a && b && a !== b) {
+      row.classList.add('msg-linked');
+      row.title = 'Click to replay it on the map';
+      row.addEventListener('mouseenter', () => map && map.highlight(a, b, true));
+      row.addEventListener('mouseleave', () => map && map.highlight(a, b, false));
+      row.addEventListener('click', () => map && map.pulse(a, b));
+    }
     box.appendChild(row);
   }
 }
